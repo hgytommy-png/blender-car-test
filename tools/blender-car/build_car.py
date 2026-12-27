@@ -1,0 +1,925 @@
+#!/usr/bin/env python3
+"""
+build_car.py — 程序化跑車建模腳本（Blender 4.5 LTS，headless 可執行）。
+
+用法（GitHub Actions 或本機）：
+    blender --background --factory-startup --python build_car.py -- --out out
+
+輸出（--out 目錄）：
+    car.glb          車輛模型（只含車，不含攝影棚、燈光、地板）
+    car.blend        完整 .blend（含攝影棚與燈光，可再編輯）
+    car_hero.png     前 3/4 展示渲染
+    car_rear.png     後 3/4 展示渲染
+    car_side.png     車側展示渲染
+    stats.json       三角面、尺寸、材質等統計
+
+全部程序化產生（不使用外部圖檔／模型）；固定 --paint 顏色可換車色。
+"""
+import bpy
+import bmesh
+import math
+import sys
+import os
+import json
+import time
+import argparse
+from mathutils import Vector, Matrix, Euler
+
+# ── 參數 ────────────────────────────────────────────────────────────────────
+def parse_args():
+    argv = sys.argv
+    args = argv[argv.index('--') + 1:] if '--' in argv else []
+    p = argparse.ArgumentParser()
+    p.add_argument('--out', default='out')
+    p.add_argument('--paint', default='#1b3f8c', help='車漆 sRGB hex（例如 #1b3f8c）')
+    p.add_argument('--samples', type=int, default=40)
+    p.add_argument('--res', default='960x600')
+    p.add_argument('--no-render', action='store_true')
+    return p.parse_args(args)
+
+
+# ── 色彩 ────────────────────────────────────────────────────────────────────
+def srgb_to_linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def hex_linear(h):
+    h = h.strip().lstrip('#')
+    if len(h) == 3:
+        h = ''.join(ch * 2 for ch in h)
+    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    return (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1.0)
+
+
+# ── 材質 ────────────────────────────────────────────────────────────────────
+def make_mat(name, base=(0.5, 0.5, 0.5, 1.0), metallic=0.0, roughness=0.5,
+             coat=0.0, coat_rough=0.03, emission=None, emission_strength=0.0,
+             ior=1.45, culling=True):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    bsdf = m.node_tree.nodes.get('Principled BSDF')
+
+    def sset(key, val):
+        if bsdf is not None and key in bsdf.inputs:
+            bsdf.inputs[key].default_value = val
+
+    sset('Base Color', base)
+    sset('Metallic', metallic)
+    sset('Roughness', roughness)
+    sset('IOR', ior)
+    sset('Coat Weight', coat)
+    sset('Coat Roughness', coat_rough)
+    if emission is not None:
+        sset('Emission Color', emission)
+        sset('Emission Strength', emission_strength)
+    try:
+        m.use_backface_culling = culling
+    except Exception:
+        pass
+    return m
+
+
+# ── 基本網格工具 ─────────────────────────────────────────────────────────────
+class MeshBuf:
+    """累積多個基本體成單一網格（含每面材質索引）。"""
+
+    def __init__(self):
+        self.v = []
+        self.f = []
+        self.fm = []
+
+    def add(self, verts, faces, mat_index=0, xform=None):
+        base = len(self.v)
+        for p in verts:
+            p = Vector(p)
+            if xform is not None:
+                p = xform @ p
+            self.v.append(p)
+        for face in faces:
+            self.f.append(tuple(base + i for i in face))
+            self.fm.append(mat_index)
+
+
+def mark_sharp_edges(me, angle_deg):
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    thr = math.radians(angle_deg)
+    for e in bm.edges:
+        if len(e.link_faces) == 2:
+            try:
+                if e.calc_face_angle() > thr:
+                    e.smooth = False
+            except ValueError:
+                pass
+        else:
+            e.smooth = False
+    bm.to_mesh(me)
+    bm.free()
+
+
+def new_obj(name, verts, faces, mats, face_mats=None, smooth=True,
+            sharp_angle=None, parent=None, collection=None, recalc=True,
+            bevel=None):
+    me = bpy.data.meshes.new(name + 'Mesh')
+    me.from_pydata([tuple(v) for v in verts], [], [tuple(f) for f in faces])
+    me.validate()
+    if not isinstance(mats, (list, tuple)):
+        mats = [mats]
+    for m in mats:
+        me.materials.append(m)
+    if face_mats is not None:
+        for p, mi in zip(me.polygons, face_mats):
+            p.material_index = mi
+    for p in me.polygons:
+        p.use_smooth = smooth
+    if recalc:
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.to_mesh(me)
+        bm.free()
+    if sharp_angle is not None:
+        mark_sharp_edges(me, sharp_angle)
+    me.update()
+    ob = bpy.data.objects.new(name, me)
+    (collection or bpy.context.scene.collection).objects.link(ob)
+    if parent is not None:
+        ob.parent = parent
+    if bevel is not None:
+        add_bevel(ob, *bevel)
+    return ob
+
+
+def add_bevel(ob, width=0.006, segments=2, angle=40.0):
+    md = ob.modifiers.new('Bevel', 'BEVEL')
+    md.width = width
+    md.segments = segments
+    md.limit_method = 'ANGLE'
+    md.angle_limit = math.radians(angle)
+
+
+def apply_modifiers(ob):
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = ob.evaluated_get(dg)
+    new_me = bpy.data.meshes.new_from_object(ev, preserve_all_data_layers=True, depsgraph=dg)
+    old = ob.data
+    ob.modifiers.clear()
+    ob.data = new_me
+    if old.users == 0:
+        bpy.data.meshes.remove(old)
+
+
+def xform(loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1)):
+    return (Matrix.Translation(Vector(loc)) @
+            Euler(rot, 'XYZ').to_matrix().to_4x4() @
+            Matrix.Diagonal((scale[0], scale[1], scale[2], 1.0)))
+
+
+# ── 基本幾何資料 ─────────────────────────────────────────────────────────────
+def box_data(sx, sy, sz):
+    x, y, z = sx * 0.5, sy * 0.5, sz * 0.5
+    v = [(-x, -y, -z), (x, -y, -z), (x, y, -z), (-x, y, -z),
+         (-x, -y, z), (x, -y, z), (x, y, z), (-x, y, z)]
+    f = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+         (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    return v, f
+
+
+def cyl_x_data(x0, x1, radius, segs=24, cy=0.0, cz=0.0):
+    v = []
+    f = []
+    for x in (x0, x1):
+        for i in range(segs):
+            a = 2.0 * math.pi * i / segs
+            v.append((x, cy + math.cos(a) * radius, cz + math.sin(a) * radius))
+    for i in range(segs):
+        i1 = (i + 1) % segs
+        f.append((i, i1, segs + i1, segs + i))
+    f.append(tuple(range(segs - 1, -1, -1)))
+    f.append(tuple(range(segs, 2 * segs)))
+    return v, f
+
+
+def cyl_z_data(radius, z0, z1, segs=16):
+    v = []
+    f = []
+    for z in (z0, z1):
+        for i in range(segs):
+            a = 2.0 * math.pi * i / segs
+            v.append((math.cos(a) * radius, math.sin(a) * radius, z))
+    for i in range(segs):
+        i1 = (i + 1) % segs
+        f.append((i, i1, segs + i1, segs + i))
+    f.append(tuple(range(segs - 1, -1, -1)))
+    f.append(tuple(range(segs, 2 * segs)))
+    return v, f
+
+
+def prism_data(outline, depth, plane='XZ'):
+    """2D 多邊形（順時針或逆時針）擠出成封閉稜柱。plane='XZ' → 沿 Y 擠出（前後厚度）。"""
+    n = len(outline)
+    v = []
+    for d in (-depth * 0.5, depth * 0.5):
+        for (a, b) in outline:
+            if plane == 'XZ':
+                v.append((a, d, b))
+            elif plane == 'XY':
+                v.append((a, b, d))
+            else:
+                v.append((d, a, b))
+    f = [tuple(range(n - 1, -1, -1)), tuple(range(n, 2 * n))]
+    for i in range(n):
+        i1 = (i + 1) % n
+        f.append((i, i1, n + i1, n + i))
+    return v, f
+
+
+def revolve_x_data(profile, segs=28):
+    """(x, r) 封閉截面繞 X 軸旋轉成環狀實體（輪胎等）。"""
+    m = len(profile)
+    v = []
+    f = []
+    for s in range(segs):
+        a = 2.0 * math.pi * s / segs
+        ca, sa = math.cos(a), math.sin(a)
+        for (x, r) in profile:
+            v.append((x, ca * r, sa * r))
+    for s in range(segs):
+        s1 = (s + 1) % segs
+        for k in range(m):
+            k1 = (k + 1) % m
+            f.append((s * m + k, s * m + k1, s1 * m + k1, s1 * m + k))
+    return v, f
+
+
+def sweep_tube_data(points, radius, sides=8, closed_path=False, caps=True, ref=(1, 0, 0)):
+    """沿折線掃描圓管（用於輪拱飾條、窗框飾條）。"""
+    pts = [Vector(p) for p in points]
+    n = len(pts)
+    v = []
+    f = []
+    refv = Vector(ref)
+    rings = []
+    for i in range(n):
+        if closed_path:
+            t = (pts[(i + 1) % n] - pts[(i - 1) % n])
+        else:
+            if i == 0:
+                t = pts[1] - pts[0]
+            elif i == n - 1:
+                t = pts[-1] - pts[-2]
+            else:
+                t = pts[i + 1] - pts[i - 1]
+        if t.length < 1e-9:
+            t = Vector((0, 1, 0))
+        t.normalize()
+        u = refv - t * refv.dot(t)
+        if u.length < 1e-4:
+            alt = Vector((0, 1, 0)) if abs(t.y) < 0.9 else Vector((1, 0, 0))
+            u = alt - t * alt.dot(t)
+        u.normalize()
+        w = t.cross(u)
+        w.normalize()
+        ring = []
+        for s in range(sides):
+            a = 2.0 * math.pi * s / sides
+            ring.append(pts[i] + u * (math.cos(a) * radius) + w * (math.sin(a) * radius))
+        rings.append(ring)
+    for ring in rings:
+        v.extend(ring)
+    segs = n if closed_path else n - 1
+    for i in range(segs):
+        i1 = (i + 1) % n
+        for s in range(sides):
+            s1 = (s + 1) % sides
+            f.append((i * sides + s, i * sides + s1, i1 * sides + s1, i1 * sides + s))
+    if caps and not closed_path:
+        c0 = len(v)
+        v.append(pts[0])
+        for s in range(sides):
+            f.append((c0, (s + 1) % sides, s))
+        c1 = len(v)
+        v.append(pts[-1])
+        base = (n - 1) * sides
+        for s in range(sides):
+            f.append((c1, base + s, base + (s + 1) % sides))
+    return v, f
+
+
+def loft_rings(rings, close_start=True, close_end=True):
+    n = len(rings[0])
+    v = []
+    f = []
+    for r in rings:
+        v.extend(r)
+    for i in range(len(rings) - 1):
+        a = i * n
+        b = (i + 1) * n
+        for k in range(n):
+            k1 = (k + 1) % n
+            f.append((a + k, a + k1, b + k1, b + k))
+    if close_start:
+        c = len(v)
+        v.append(sum(rings[0], Vector()) / n)
+        for k in range(n):
+            k1 = (k + 1) % n
+            f.append((c, k1, k))
+    if close_end:
+        c = len(v)
+        v.append(sum(rings[-1], Vector()) / n)
+        base = (len(rings) - 1) * n
+        for k in range(n):
+            k1 = (k + 1) % n
+            f.append((c, base + k, base + k1))
+    return v, f
+
+
+# ── 車身截面 ────────────────────────────────────────────────────────────────
+def sring(y, half_w, z_b, z_t, npts=28, p_top=3.4, p_bot=4.8, top_scale=1.0):
+    """超橢圓截面（上半 p_top、下半 p_bot；top_scale 讓上半變窄 → 車頂內收）。"""
+    zc = 0.5 * (z_b + z_t)
+    hh = 0.5 * (z_t - z_b)
+    pts = []
+    for k in range(npts):
+        t = 2.0 * math.pi * k / npts
+        c = math.cos(t)
+        s = math.sin(t)
+        p = p_top if s >= 0 else p_bot
+        e = 2.0 / p
+        ux = math.copysign(abs(c) ** e, c) if c != 0 else 0.0
+        uz = math.copysign(abs(s) ** e, s) if s != 0 else 0.0
+        f = 1.0 + (top_scale - 1.0) * (uz + 1.0) * 0.5
+        pts.append(Vector((ux * half_w * f, y, zc + uz * hh)))
+    return pts
+
+
+def interp_keys(keys, y):
+    """keys: [(y, a, b, ...)] 依 y 降冪排列；線性插值回傳 (a, b, ...)。"""
+    if y >= keys[0][0]:
+        return keys[0][1:]
+    if y <= keys[-1][0]:
+        return keys[-1][1:]
+    for i in range(len(keys) - 1):
+        y0, y1 = keys[i][0], keys[i + 1][0]
+        if y0 >= y >= y1:
+            t = (y0 - y) / (y0 - y1) if y0 != y1 else 0.0
+            t = t * t * (3 - 2 * t)
+            return tuple(keys[i][j] + (keys[i + 1][j] - keys[i][j]) * t for j in range(1, len(keys[i])))
+    return keys[-1][1:]
+
+
+# 車身下段（鑰匙點：y, 半寬, 底高, 頂高）
+BODY_KEYS = [
+    (2.25, 0.58, 0.34, 0.52),
+    (2.20, 0.72, 0.24, 0.60),
+    (2.05, 0.86, 0.18, 0.67),
+    (1.80, 0.935, 0.165, 0.73),
+    (1.42, 0.975, 0.16, 0.795),
+    (1.00, 0.965, 0.16, 0.825),
+    (0.72, 0.955, 0.16, 0.84),
+    (0.30, 0.945, 0.16, 0.845),
+    (-0.20, 0.95, 0.16, 0.855),
+    (-0.75, 0.96, 0.16, 0.87),
+    (-1.33, 0.985, 0.16, 0.90),
+    (-1.75, 0.96, 0.17, 0.92),
+    (-2.05, 0.90, 0.22, 0.945),
+    (-2.20, 0.78, 0.34, 0.90),
+    (-2.25, 0.62, 0.46, 0.84),
+]
+
+# 座艙（鑰匙點：y, 底部半寬, 頂高；底部固定 0.80 沉入車身）
+CABIN_KEYS = [
+    (0.86, 0.80, 0.84),
+    (0.55, 0.80, 0.99),
+    (0.25, 0.80, 1.13),
+    (-0.05, 0.79, 1.215),
+    (-0.35, 0.78, 1.235),
+    (-0.65, 0.77, 1.21),
+    (-0.95, 0.76, 1.13),
+    (-1.25, 0.74, 1.00),
+    (-1.50, 0.70, 0.90),
+    (-1.62, 0.64, 0.86),
+]
+CABIN_ZB = 0.80
+CABIN_TOP_SCALE = 0.70
+
+WHEEL_R = 0.36          # 輪胎半徑
+RIM_R = 0.255           # 輪圈半徑
+AXLE_F = 1.42
+AXLE_R = -1.33
+WHEEL_X = 0.84          # 輪心 |x|
+ARCH_R = 0.44           # 輪拱切口半徑
+
+
+# ── 建構車輛 ────────────────────────────────────────────────────────────────
+def build_car(mats, collection, root):
+    # 1) 車身下段（放樣 → 細分 → 布林輪拱 → 自動銳邊）
+    body_rng_y = [2.25 - i * (4.5 / 20) for i in range(21)]
+    rings = []
+    for y in body_rng_y:
+        w, zb, zt = interp_keys(BODY_KEYS, y)
+        rings.append(sring(y, w, zb, zt, npts=28, p_top=3.4, p_bot=4.8))
+    bv, bf = loft_rings(rings)
+    body = new_obj('body', bv, bf, [mats['paint'], mats['dark']], smooth=True,
+                   parent=root, collection=collection, recalc=True)
+    sub = body.modifiers.new('Subsurf', 'SUBSURF')
+    sub.levels = 2
+    sub.render_levels = 2
+    apply_modifiers(body)
+
+    # 輪拱切口（四顆橫向圓柱，只切兩側 0.50–1.30）
+    cut_buf = MeshBuf()
+    for yc in (AXLE_F, AXLE_R):
+        for sgn in (-1.0, 1.0):
+            xa, xb = sorted((sgn * 0.50, sgn * 1.30))
+            cv, cf = cyl_x_data(xa, xb, ARCH_R, segs=40, cy=yc, cz=WHEEL_R)
+            cut_buf.add(cv, cf, 0)
+    cutter = new_obj('arch_cutter', cut_buf.v, cut_buf.f, mats['dark'], smooth=False,
+                     parent=None, collection=collection, recalc=True)
+    bool_md = body.modifiers.new('ArchCut', 'BOOLEAN')
+    bool_md.operation = 'DIFFERENCE'
+    bool_md.solver = 'EXACT'
+    try:
+        bool_md.material_mode = 'INDEX'
+    except Exception:
+        pass
+    bool_md.object = cutter
+    apply_modifiers(body)
+    try:
+        bpy.data.objects.remove(cutter, do_unlink=True)
+    except Exception:
+        pass
+
+    # 輪拱內壁改深色材質、切邊設銳利角度
+    me = body.data
+    dark_ids = set()
+    for p in me.polygons:
+        c = p.center
+        if abs(c.x) > 0.47 and c.z < WHEEL_R + ARCH_R + 0.03:
+            for yc in (AXLE_F, AXLE_R):
+                if math.hypot(c.y - yc, c.z - WHEEL_R) < ARCH_R + 0.03:
+                    p.material_index = 1
+                    break
+    for p in me.polygons:
+        p.use_smooth = True
+    mark_sharp_edges(me, 34.0)
+    me.update()
+
+    # 2) 座艙玻璃罩（放樣 → 屋頂面指定車漆 → 細分）
+    cab_ys = [k[0] for k in CABIN_KEYS]
+    cab_lines = []
+    for i in range(len(cab_ys) - 1):
+        y0, y1 = cab_ys[i], cab_ys[i + 1]
+        steps = 2
+        for s in range(steps):
+            cab_lines.append(y0 + (y1 - y0) * (s / steps))
+    cab_lines.append(cab_ys[-1])
+    cab_rings = []
+    for y in cab_lines:
+        w, zt = interp_keys(CABIN_KEYS, y)
+        cab_rings.append(sring(y, w, CABIN_ZB, zt, npts=28, p_top=3.1, p_bot=3.6,
+                               top_scale=CABIN_TOP_SCALE))
+    cverts, cfaces = loft_rings(cab_rings)
+    cface_mats = []
+    npts = 28
+    for i in range(len(cab_rings) - 1):
+        ya, yb = cab_lines[i], cab_lines[i + 1]
+        for k in range(npts):
+            p0 = cab_rings[i][k]
+            p1 = cab_rings[i][(k + 1) % npts]
+            p2 = cab_rings[i + 1][(k + 1) % npts]
+            p3 = cab_rings[i + 1][k]
+            cy = 0.25 * (p0.y + p1.y + p2.y + p3.y)
+            cz = 0.25 * (p0.z + p1.z + p2.z + p3.z)
+            _, zt_c = interp_keys(CABIN_KEYS, cy)
+            is_roof = (-1.08 < cy < 0.12) and (cz > CABIN_ZB + 0.78 * (zt_c - CABIN_ZB))
+            cface_mats.append(1 if is_roof else 0)
+    # 端蓋也給玻璃
+    cab_face_count_loft = (len(cab_rings) - 1) * npts
+    total_cab_faces = len(cfaces)
+    while len(cface_mats) < cab_face_count_loft:
+        cface_mats.append(0)
+    cface_mats = cface_mats[:cab_face_count_loft]
+    cface_mats += [0] * (total_cab_faces - len(cface_mats))
+    cabin = new_obj('greenhouse', cverts, cfaces, [mats['glass'], mats['paint']],
+                    face_mats=cface_mats, smooth=True, parent=root, collection=collection,
+                    recalc=True)
+    sub2 = cabin.modifiers.new('Subsurf', 'SUBSURF')
+    sub2.levels = 2
+    sub2.render_levels = 2
+    apply_modifiers(cabin)
+    mark_sharp_edges(cabin.data, 55.0)
+
+    # 3) 窗框飾條（左右腰線）
+    for sgn in (-1.0, 1.0):
+        path = []
+        for i in range(13):
+            t = i / 12.0
+            y = 0.82 + (-1.56 - 0.82) * t
+            w, _zt = interp_keys(CABIN_KEYS, y)
+            bw, bzb, bzt = interp_keys(BODY_KEYS, y)
+            path.append(Vector((sgn * (w * 0.985 + 0.004), y, bzt + 0.010)))
+        tv, tf = sweep_tube_data(path, 0.012, sides=6, caps=True, ref=(0, 0, 1))
+        new_obj('belt_trim_' + ('R' if sgn > 0 else 'L'), tv, tf, mats['chrome'],
+                smooth=True, parent=root, collection=collection, recalc=True)
+
+    # 4) 輪拱飾條（半圓管，蓋住布林切邊）
+    for yc in (AXLE_F, AXLE_R):
+        for sgn in (-1.0, 1.0):
+            w_ax, _, _ = interp_keys(BODY_KEYS, yc)
+            path = []
+            for i in range(21):
+                a = math.radians(-24.0 + 228.0 * i / 20.0)
+                path.append(Vector((sgn * (w_ax - 0.012), yc + math.cos(a) * (ARCH_R + 0.012),
+                                    WHEEL_R + math.sin(a) * (ARCH_R + 0.012))))
+            tv, tf = sweep_tube_data(path, 0.030, sides=8, caps=True, ref=(1, 0, 0))
+            new_obj('arch_trim_%s%s' % ('F' if yc > 0 else 'R', 'R' if sgn > 0 else 'L'),
+                    tv, tf, mats['dark'], smooth=True, parent=root,
+                    collection=collection, recalc=True)
+
+    # 5) 車頭：頭燈、日行燈、進氣口、前下擾流
+    for sgn in (-1.0, 1.0):
+        yaw = -sgn * 0.52
+        lens = MeshBuf()
+        # 透鏡（超橢圓薄片）＋燈殼
+        prof = []
+        for i in range(16):
+            a = 2.0 * math.pi * i / 16
+            c, s = math.cos(a), math.sin(a)
+            prof.append((math.copysign(abs(c) ** 0.75, c) * 0.16, math.copysign(abs(s) ** 0.75, s) * 0.042))
+        lv, lf = prism_data([(p[0], p[1]) for p in prof], 0.085, plane='XZ')
+        lens.add(lv, lf, 0, xform((sgn * 0.585, 2.035, 0.648), (0.0, 0.0, yaw)))
+        new_obj('headlight_' + ('R' if sgn > 0 else 'L'), lens.v, lens.f, mats['headlight'],
+                smooth=True, parent=root, collection=collection, recalc=True, bevel=(0.006, 2))
+        drl = MeshBuf()
+        dv, df = box_data(0.255, 0.024, 0.016)
+        drl.add(dv, df, 0, xform((sgn * 0.60, 2.075, 0.565), (0.0, 0.0, yaw)))
+        new_obj('drl_' + ('R' if sgn > 0 else 'L'), drl.v, drl.f, mats['headlight'],
+                smooth=False, parent=root, collection=collection, recalc=True, bevel=(0.005, 2))
+        # 兩側進氣口
+        iv, ifc = box_data(0.14, 0.05, 0.19)
+        side = MeshBuf()
+        side.add(iv, ifc, 0, xform((sgn * 0.745, 2.085, 0.415), (0.0, 0.0, yaw * 0.9)))
+        new_obj('side_intake_' + ('R' if sgn > 0 else 'L'), side.v, side.f, mats['dark'],
+                smooth=False, parent=root, collection=collection, recalc=True, bevel=(0.010, 2))
+
+    intake = MeshBuf()
+    iv, ifc = prism_data([(-0.50, 0.285), (0.50, 0.285), (0.62, 0.415), (-0.62, 0.415)], 0.07, plane='XZ')
+    intake.add(iv, ifc, 0, xform((0.0, 2.185, 0.0)))
+    new_obj('front_intake', intake.v, intake.f, mats['dark'], smooth=False, parent=root,
+            collection=collection, recalc=True, bevel=(0.012, 2))
+    splitter = MeshBuf()
+    sv, sf = box_data(1.66, 0.20, 0.032)
+    splitter.add(sv, sf, 0, xform((0.0, 2.10, 0.172)))
+    new_obj('front_splitter', splitter.v, splitter.f, mats['carbon'], smooth=False,
+            parent=root, collection=collection, recalc=True, bevel=(0.010, 2))
+
+    # 6) 車尾：貫穿尾燈、燈殼、鴨尾、後下擾流
+    tail = MeshBuf()
+    tv, tf = box_data(1.10, 0.03, 0.045)
+    tail.add(tv, tf, 0)
+    for sgn in (-1.0, 1.0):
+        wv, wf = box_data(0.26, 0.028, 0.040)
+        tail.add(wv, wf, 0, xform((sgn * 0.60, -2.155, 0.845), (0.0, 0.0, sgn * 0.62)))
+    new_obj('tail_light', tail.v, tail.f, mats['taillight'], smooth=False, parent=root,
+            collection=collection, recalc=True, bevel=(0.006, 2))
+    tail_housing = MeshBuf()
+    hv, hf = box_data(1.20, 0.02, 0.072)
+    tail_housing.add(hv, hf, 0, xform((0.0, -2.215, 0.842)))
+    new_obj('tail_housing', tail_housing.v, tail_housing.f, mats['dark'], smooth=False,
+            parent=root, collection=collection, recalc=True, bevel=(0.008, 2))
+    spoiler = MeshBuf()
+    spv, spf = box_data(1.44, 0.17, 0.026)
+    spoiler.add(spv, spf, 0, xform((0.0, -2.075, 0.962), (math.radians(-10.0), 0.0, 0.0)))
+    new_obj('ducktail', spoiler.v, spoiler.f, mats['carbon'], smooth=False, parent=root,
+            collection=collection, recalc=True, bevel=(0.008, 2))
+    diff = MeshBuf()
+    dv, df = box_data(1.46, 0.30, 0.07)
+    diff.add(dv, df, 0, xform((0.0, -2.12, 0.225), (math.radians(-14.0), 0.0, 0.0)))
+    for i in range(5):
+        fv, ff = box_data(0.026, 0.26, 0.115)
+        diff.add(fv, ff, 0, xform((-0.50 + i * 0.25, -2.175, 0.235), (math.radians(-14.0), 0.0, 0.0)))
+    new_obj('rear_diffuser', diff.v, diff.f, mats['carbon'], smooth=False, parent=root,
+            collection=collection, recalc=True, bevel=(0.006, 2))
+
+    # 7) 後視鏡、側裙、底盤
+    for sgn in (-1.0, 1.0):
+        m = MeshBuf()
+        pv, pf = box_data(0.15, 0.085, 0.062)
+        m.add(pv, pf, 0, xform((sgn * 1.005, 0.545, 0.928), (0.0, sgn * -0.12, sgn * 0.10)))
+        mv, mf = box_data(0.10, 0.032, 0.022)
+        m.add(mv, mf, 0, xform((sgn * 0.935, 0.565, 0.895), (0.0, 0.0, sgn * 0.35)))
+        new_obj('mirror_' + ('R' if sgn > 0 else 'L'), m.v, m.f, mats['paint'], smooth=False,
+                parent=root, collection=collection, recalc=True, bevel=(0.016, 2))
+        gm = MeshBuf()
+        gv, gf = box_data(0.115, 0.012, 0.044)
+        gm.add(gv, gf, 0, xform((sgn * 1.01, 0.500, 0.928), (0.0, 0.0, sgn * 0.10)))
+        new_obj('mirror_glass_' + ('R' if sgn > 0 else 'L'), gm.v, gm.f, mats['chrome'],
+                smooth=False, parent=root, collection=collection, recalc=True, bevel=(0.004, 1))
+        skirt = MeshBuf()
+        skv, skf = box_data(0.05, 1.86, 0.058)
+        skirt.add(skv, skf, 0, xform((sgn * 0.955, 0.02, 0.152)))
+        new_obj('skirt_' + ('R' if sgn > 0 else 'L'), skirt.v, skirt.f, mats['carbon'],
+                smooth=False, parent=root, collection=collection, recalc=True, bevel=(0.012, 2))
+
+    ub = MeshBuf()
+    uv, uf = box_data(1.58, 3.85, 0.05)
+    ub.add(uv, uf, 0, xform((0.0, 0.0, 0.155)))
+    new_obj('underbody', ub.v, ub.f, mats['dark'], smooth=False, parent=root,
+            collection=collection, recalc=True)
+
+    # 8) 車輪（單一網格、6 材質；四輪共用 mesh 資料）
+    wheel_objs = []
+    wheel_me = build_wheel_mesh(mats)
+    for i, (sx, sy) in enumerate(((-1, 1), (1, 1), (-1, -1), (1, -1))):
+        ob = bpy.data.objects.new('wheel_%d' % i, wheel_me)
+        collection.objects.link(ob)
+        ob.parent = root
+        ob.location = (sx * WHEEL_X, AXLE_F if sy > 0 else AXLE_R, WHEEL_R)
+        ob.rotation_euler = (0.0, 0.0, 0.0 if sx > 0 else math.pi)
+        wheel_objs.append(ob)
+
+    return body, cabin, wheel_objs
+
+
+def build_wheel_mesh(mats):
+    """單一輪圈總成：輪胎、輪圈桶、10 輻、中心蓋、螺帽、碟盤、卡鉗（外側朝 +X）。"""
+    buf = MeshBuf()
+    # 材質索引：0 輪胎、1 輪圈、2 碟盤、3 卡鉗、4 鍍鉻
+    # 輪胎（封閉截面迴轉）
+    tire_profile = [
+        (-0.105, 0.255), (-0.125, 0.285), (-0.132, 0.325), (-0.118, 0.352), (-0.085, 0.360),
+        (0.085, 0.360), (0.118, 0.352), (0.132, 0.325), (0.125, 0.285), (0.105, 0.255),
+        (0.085, 0.248), (-0.085, 0.248)
+    ]
+    tv, tf = revolve_x_data(tire_profile, segs=32)
+    buf.add(tv, tf, 0)
+
+    # 輪圈桶（封閉薄壁環）
+    barrel_profile = [(-0.02, 0.252), (0.095, 0.252), (0.095, 0.238), (-0.02, 0.238)]
+    bv, bf = revolve_x_data(barrel_profile, segs=28)
+    buf.add(bv, bf, 1)
+
+    # 10 輻（5 對，每對 ±7°）
+    for i in range(5):
+        base_a = i * (2.0 * math.pi / 5.0)
+        for sgn in (-1.0, 1.0):
+            a = base_a + sgn * math.radians(7.0)
+            ca, sa = math.cos(a), math.sin(a)
+            ta, tb = -sa, ca  # 切向
+            r0, r1 = 0.058, 0.246
+            w0, w1 = 0.017, 0.012
+            x0, x1 = 0.070, 0.094
+            # 8 角：內端（x0±）外端（x1±）× 兩側
+            v = []
+            for (r, w, x) in ((r0, w0, x0), (r1, w1, x1)):
+                for sx in (-1.0, 1.0):
+                    for st in (-1.0, 1.0):
+                        px = r * ca + ta * st * w
+                        py = r * sa + tb * st * w
+                        v.append(Vector((px, py, sx * 0.014 + x)))
+            faces = [
+                (0, 1, 3, 2), (4, 6, 7, 5),
+                (0, 4, 5, 1), (2, 3, 7, 6),
+                (0, 2, 6, 4), (1, 5, 7, 3),
+            ]
+            buf.add(v, faces, 1)
+
+    # 中心蓋與輪轂
+    hv, hf = cyl_x_data(0.055, 0.112, 0.062, segs=18)
+    buf.add(hv, hf, 1)
+    cv, cf = cyl_x_data(0.112, 0.122, 0.030, segs=14)
+    buf.add(cv, cf, 4)
+    # 5 顆螺帽
+    for i in range(5):
+        a = i * (2.0 * math.pi / 5.0) + math.pi / 5.0
+        nx = 0.0
+        ny = math.cos(a) * 0.044
+        nz = math.sin(a) * 0.044
+        lv, lf = cyl_x_data(0.108, 0.122, 0.0105, segs=8, cy=ny, cz=nz)
+        buf.add(lv, lf, 4)
+
+    # 碟盤與碟盤帽
+    dv, df = cyl_x_data(0.020, 0.048, 0.185, segs=24)
+    buf.add(dv, df, 2)
+    dhv, dhf = cyl_x_data(0.045, 0.075, 0.070, segs=16)
+    buf.add(dhv, dhf, 2)
+
+    # 卡鉗（紅色，位於碟盤後上方）
+    kn = 16
+    ang = math.radians(140.0)
+    kcy, kcz = math.cos(ang) * 0.150, math.sin(ang) * 0.150
+    kv, kf = box_data(0.056, 0.090, 0.185)
+    buf.add(kv, kf, 3, xform((0.036, kcy, kcz), (ang, 0.0, 0.0)))
+
+    me = bpy.data.meshes.new('wheelMesh')
+    me.from_pydata([tuple(p) for p in buf.v], [], buf.f)
+    me.validate()
+    for m in (mats['tire'], mats['rim'], mats['steel'], mats['caliper'], mats['chrome']):
+        me.materials.append(m)
+    for p, mi in zip(me.polygons, buf.fm):
+        p.material_index = mi
+        p.use_smooth = True
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(me)
+    bm.free()
+    mark_sharp_edges(me, 38.0)
+    me.update()
+    return me
+
+
+# ── 攝影棚與渲染 ─────────────────────────────────────────────────────────────
+def build_studio(mats, collection):
+    # 地板
+    fv, ff = box_data(40.0, 40.0, 0.05)
+    floor = new_obj('studio_floor', fv, ff, mats['floor'], smooth=False,
+                    collection=collection, recalc=False)
+    floor.location = (0.0, 0.0, -0.025)
+
+    def add_area(name, loc, target, energy, size_x, size_y, color=(1.0, 1.0, 1.0)):
+        ld = bpy.data.lights.new(name, 'AREA')
+        ld.energy = energy
+        ld.shape = 'RECTANGLE'
+        ld.size = size_x
+        ld.size_y = size_y
+        ld.color = color
+        ob = bpy.data.objects.new(name, ld)
+        collection.objects.link(ob)
+        ob.location = loc
+        d = Vector(target) - Vector(loc)
+        ob.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+        return ob
+
+    # 主光（上方大柔光箱）、左前補光、右後輪廓光、前下低補光
+    add_area('key_top', (0.6, 1.2, 4.6), (0.0, 0.3, 0.4), 900.0, 5.0, 3.2, (1.0, 0.98, 0.95))
+    add_area('fill_left', (-4.0, 3.0, 2.2), (0.0, 0.2, 0.6), 420.0, 2.4, 2.0, (0.88, 0.94, 1.0))
+    add_area('rim_right', (3.6, -3.8, 2.6), (0.0, -0.4, 0.6), 650.0, 2.2, 1.6, (0.85, 0.92, 1.0))
+    add_area('front_low', (0.0, 5.2, 0.9), (0.0, 0.6, 0.5), 260.0, 3.2, 0.9, (1.0, 0.98, 0.95))
+
+    # 世界背景
+    world = bpy.data.worlds.new('StudioWorld')
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get('Background')
+    if bg is not None:
+        bg.inputs[0].default_value = (0.012, 0.015, 0.022, 1.0)
+        bg.inputs[1].default_value = 1.0
+    bpy.context.scene.world = world
+
+
+def make_camera(name, loc, target, lens, collection):
+    cd = bpy.data.cameras.new(name)
+    cd.lens = lens
+    cd.sensor_width = 36.0
+    ob = bpy.data.objects.new(name, cd)
+    collection.objects.link(ob)
+    ob.location = loc
+    d = Vector(target) - Vector(loc)
+    ob.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+    return ob
+
+
+# ── 主程式 ──────────────────────────────────────────────────────────────────
+def main():
+    args = parse_args()
+    out_dir = os.path.abspath(args.out)
+    os.makedirs(out_dir, exist_ok=True)
+    t0 = time.time()
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+
+    car_col = bpy.data.collections.new('Car')
+    studio_col = bpy.data.collections.new('Studio')
+    scene.collection.children.link(car_col)
+    scene.collection.children.link(studio_col)
+
+    paint_col = hex_linear(args.paint)
+    mats = {
+        'paint': make_mat('CarPaint', paint_col, metallic=0.75, roughness=0.30, coat=1.0, coat_rough=0.03),
+        'glass': make_mat('Glass', (0.008, 0.012, 0.020, 1.0), metallic=0.0, roughness=0.04, coat=0.8, coat_rough=0.02),
+        'dark': make_mat('TrimDark', (0.018, 0.019, 0.022, 1.0), metallic=0.0, roughness=0.52),
+        'carbon': make_mat('Carbon', (0.010, 0.011, 0.013, 1.0), metallic=0.15, roughness=0.34),
+        'chrome': make_mat('Chrome', (0.72, 0.74, 0.78, 1.0), metallic=1.0, roughness=0.10),
+        'rim': make_mat('RimGunmetal', (0.32, 0.34, 0.37, 1.0), metallic=1.0, roughness=0.26),
+        'tire': make_mat('Tire', (0.015, 0.015, 0.016, 1.0), metallic=0.0, roughness=0.86),
+        'steel': make_mat('BrakeSteel', (0.42, 0.43, 0.45, 1.0), metallic=0.95, roughness=0.36),
+        'caliper': make_mat('CaliperRed', (0.50, 0.03, 0.02, 1.0), metallic=0.2, roughness=0.35),
+        'headlight': make_mat('HeadlightLED', (0.85, 0.93, 1.0, 1.0), metallic=0.0, roughness=0.12,
+                              emission=(0.72, 0.86, 1.0, 1.0), emission_strength=14.0),
+        'taillight': make_mat('TailLightLED', (0.55, 0.02, 0.02, 1.0), metallic=0.0, roughness=0.18,
+                              emission=(1.0, 0.05, 0.03, 1.0), emission_strength=10.0),
+        'floor': make_mat('StudioFloor', (0.022, 0.024, 0.030, 1.0), metallic=0.0, roughness=0.30),
+    }
+
+    root = bpy.data.objects.new('Car', None)
+    root.empty_display_size = 0.5
+    car_col.objects.link(root)
+
+    body, cabin, wheels = build_car(mats, car_col, root)
+    build_studio(mats, studio_col)
+
+    # 統計
+    dg = bpy.context.evaluated_depsgraph_get()
+    total_tris = 0
+    per_obj = {}
+    for ob in car_col.objects:
+        if ob.type != 'MESH':
+            continue
+        ev = ob.evaluated_get(dg)
+        me = ev.to_mesh()
+        me.calc_loop_triangles()
+        n = len(me.loop_triangles)
+        per_obj[ob.name] = n
+        total_tris += n
+        ev.to_mesh_clear()
+
+    # GLB 匯出（只選 Car 集合）
+    glb_path = os.path.join(out_dir, 'car.glb')
+    bpy.ops.object.select_all(action='DESELECT')
+    for ob in car_col.objects:
+        try:
+            ob.select_set(True)
+        except Exception:
+            pass
+    bpy.context.view_layer.objects.active = root
+    try:
+        bpy.ops.export_scene.gltf(
+            filepath=glb_path, export_format='GLB', use_selection=True,
+            export_apply=True, export_materials='EXPORT', export_cameras=False,
+            export_lights=False, export_yup=True, export_animations=False)
+    except TypeError:
+        bpy.ops.export_scene.gltf(filepath=glb_path, export_format='GLB', use_selection=True)
+
+    # 攝影機與渲染
+    render_files = []
+    if not args.no_render:
+        res_w, res_h = (int(x) for x in args.res.lower().split('x'))
+        scene.render.engine = 'CYCLES'
+        scene.cycles.device = 'CPU'
+        scene.cycles.samples = args.samples
+        scene.cycles.use_denoising = True
+        try:
+            scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+        except Exception:
+            pass
+        scene.cycles.max_bounces = 4
+        scene.cycles.glossy_bounces = 3
+        scene.cycles.transmission_bounces = 2
+        scene.render.resolution_x = res_w
+        scene.render.resolution_y = res_h
+        scene.render.resolution_percentage = 100
+        scene.render.image_settings.file_format = 'PNG'
+        scene.render.film_transparent = False
+        try:
+            scene.view_settings.view_transform = 'AgX'
+            scene.view_settings.look = 'AgX - Medium High Contrast'
+        except Exception:
+            pass
+        cams = [
+            ('car_hero', make_camera('cam_hero', (4.55, 4.85, 1.85), (0.0, 0.25, 0.60), 58.0, studio_col)),
+            ('car_rear', make_camera('cam_rear', (-4.35, -4.95, 1.75), (0.0, -0.30, 0.62), 58.0, studio_col)),
+            ('car_side', make_camera('cam_side', (7.8, 0.0, 1.05), (0.0, 0.05, 0.62), 70.0, studio_col)),
+        ]
+        for fname, cam in cams:
+            scene.camera = cam
+            scene.render.filepath = os.path.join(out_dir, fname + '.png')
+            bpy.ops.render.render(write_still=True)
+            render_files.append(fname + '.png')
+
+    # 存 .blend
+    blend_path = os.path.join(out_dir, 'car.blend')
+    try:
+        bpy.ops.wm.save_as_mainfile(filepath=blend_path, compress=True)
+    except Exception as e:
+        print('save blend failed:', e)
+
+    # stats.json
+    stats = {
+        'tool': 'build_car.py',
+        'blender_version': bpy.app.version_string,
+        'paint_hex': args.paint,
+        'triangles_total': total_tris,
+        'objects': len(per_obj),
+        'tris_by_object': per_obj,
+        'dimensions_m': {'length': 4.50, 'width': 1.97, 'height': 1.24, 'wheelbase': 2.75},
+        'wheel_radius_m': WHEEL_R,
+        'materials': sorted(m.name for m in mats.values()),
+        'glb_bytes': os.path.getsize(glb_path) if os.path.exists(glb_path) else 0,
+        'blend_bytes': os.path.getsize(blend_path) if os.path.exists(blend_path) else 0,
+        'renders': render_files,
+        'render_samples': args.samples,
+        'render_resolution': args.res,
+        'build_seconds': round(time.time() - t0, 1),
+        'headless': True,
+    }
+    with open(os.path.join(out_dir, 'stats.json'), 'w', encoding='utf-8') as f:
+        json.dump(stats, f, ensure_ascii=False, indent=2)
+
+    print('=== CAR BUILD OK ===')
+    print(json.dumps({k: stats[k] for k in ('triangles_total', 'objects', 'glb_bytes', 'renders', 'build_seconds')}, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,81 @@
+name: Blender Car Build
+
+on:
+  push:
+    paths:
+      - 'tools/blender-car/**'
+      - '.github/workflows/blender-car.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: blender-car-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Blender 4.5.18
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: blender
+          key: blender-4.5.18-linux-x64-v1
+
+      - name: Download Blender 4.5.18 LTS (headless, CPU render)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 \
+            -o blender.tar.xz \
+            https://download.blender.org/release/Blender4.5/blender-4.5.18-linux-x64.tar.xz
+          mkdir -p blender
+          tar -xJf blender.tar.xz --strip-components=1 -C blender
+          rm -f blender.tar.xz
+          blender/blender --version
+
+      - name: Show Blender version
+        run: blender/blender --version
+
+      - name: Build car (blender --background --python)
+        run: |
+          set -euo pipefail
+          mkdir -p tools/blender-car/out
+          blender/blender --background --factory-startup --python tools/blender-car/build_car.py -- \
+            --out tools/blender-car/out --paint "#1b3f8c" --samples 40 --res 960x600
+          ls -la tools/blender-car/out
+          cat tools/blender-car/out/stats.json
+
+      - name: Upload artifacts (GLB + renders + stats)
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-car-output
+          path: |
+            tools/blender-car/out/car.glb
+            tools/blender-car/out/car_hero.png
+            tools/blender-car/out/car_rear.png
+            tools/blender-car/out/car_side.png
+            tools/blender-car/out/stats.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Commit generated outputs back to repository
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tools/blender-car/out
+          if git diff --cached --quiet; then
+            echo "No output changes"
+            exit 0
+          fi
+          git commit -m "Update car outputs (Blender 4.5.18, headless)"
+          git pull --rebase origin "${GITHUB_REF_NAME}" || true
+          git push
