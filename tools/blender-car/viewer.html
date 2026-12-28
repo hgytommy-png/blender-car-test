@@ -78,11 +78,11 @@
   scene.imageProcessingConfiguration.exposure = 1.05;
   scene.imageProcessingConfiguration.contrast = 1.05;
 
-  var HOME = { alpha: -Math.PI / 2 - 0.62, beta: 1.25, radius: 9.2, target: new BABYLON.Vector3(0, 0.55, 0) };
+  var HOME = { alpha: -Math.PI / 2 - 0.62, beta: 1.22, radius: 10.6, target: new BABYLON.Vector3(0, 0.55, 0) };
   var camera = new BABYLON.ArcRotateCamera('cam', HOME.alpha, HOME.beta, HOME.radius, HOME.target.clone(), scene);
   camera.attachControl(canvas, true);
-  camera.lowerRadiusLimit = 4.4;
-  camera.upperRadiusLimit = 17;
+  camera.lowerRadiusLimit = 5.0;
+  camera.upperRadiusLimit = 22;
   camera.lowerBetaLimit = 0.22;
   camera.upperBetaLimit = 1.53;
   camera.wheelPrecision = 18;
@@ -213,7 +213,7 @@
       camera.setTarget(new BABYLON.Vector3((bb.max.x + bb.min.x) / 2, (bb.max.y + bb.min.y) / 2, (bb.max.z + bb.min.z) / 2));
       camera.alpha = HOME.alpha;
       camera.beta = HOME.beta;
-      camera.radius = Math.max(8.6, size.length() * 1.45);
+      camera.radius = Math.max(10.2, size.length() * 1.7);
       baseRadius = camera.radius;
     }
     statsEl.textContent = 'tris ' + Math.round(tri) + '\nmeshes ' + meshes.length + '\nmats ' + Object.keys(matSet).length;
