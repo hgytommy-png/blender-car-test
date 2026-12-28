@@ -105,7 +105,7 @@ def build_materials():
         'orange': make_mat('JetOrange', orange_c, metallic=0.25, roughness=0.32, coat=1.0, coat_rough=0.03),
         'dark': make_mat('JetDark', (0.020, 0.022, 0.027, 1.0), metallic=0.25, roughness=0.52),
         'metal': make_mat('JetMetal', (0.42, 0.45, 0.49, 1.0), metallic=1.0, roughness=0.26),
-        'nozzle': make_mat('JetNozzle', (0.23, 0.21, 0.19, 1.0), metallic=1.0, roughness=0.34, culling=False),
+        'nozzle': make_mat('JetNozzle', (0.160, 0.150, 0.140, 1.0), metallic=0.70, roughness=0.48, culling=False),
         'glass': make_mat('JetGlass', (0.012, 0.022, 0.040, 1.0), metallic=0.0, roughness=0.035, coat=1.0, coat_rough=0.02),
         'tire': make_mat('JetTire', (0.014, 0.014, 0.015, 1.0), metallic=0.0, roughness=0.86),
         'lightRed': make_mat('JetLightRed', (0.5, 0.02, 0.02, 1.0), roughness=0.2,
@@ -427,8 +427,8 @@ FUS_KEYS = [
     (0.28, 0.575, 0.450, 0.000),
     (0.82, 0.535, 0.425, -0.015),
     (1.28, 0.455, 0.370, -0.010),
-    (1.62, 0.380, 0.320, -0.005),
-    (1.88, 0.315, 0.275, 0.000),
+    (1.62, 0.350, 0.300, -0.005),
+    (1.88, 0.285, 0.240, 0.000),
 ]
 
 
@@ -485,13 +485,13 @@ def build_fuselage_buf(mats):
     sv, sf, _, _, _ = loft_rings(spine_rings)
     buf.add(sv, sf, 0)
 
-    # 兩側進氣道（封閉放樣；前端面深色＝進氣口）
+    # 兩側進氣道（翼根下方融合式進氣口；前端面深色）
     for sgn in (-1.0, 1.0):
         keys = [
-            (-0.96, 0.46, 0.615, -0.24, 0.02),
-            (-0.72, 0.42, 0.655, -0.26, 0.05),
-            (-0.22, 0.38, 0.64, -0.245, 0.04),
-            (0.32, 0.36, 0.575, -0.205, 0.0),
+            (-0.84, 0.24, 0.600, -0.36, -0.095),
+            (-0.62, 0.22, 0.600, -0.36, -0.10),
+            (-0.15, 0.20, 0.560, -0.33, -0.11),
+            (0.45, 0.18, 0.470, -0.27, -0.15),
         ]
         ducts = []
         for (z, xi, xo, yb, yt) in keys:
@@ -499,7 +499,7 @@ def build_fuselage_buf(mats):
             hw = (xo - xi) * 0.5
             cy = (yb + yt) * 0.5
             hh = (yt - yb) * 0.5
-            ring = lift_super(0, 0, z, cx, cy, hw, hh, npts=18, p=3.4)
+            ring = lift_super(0, 0, z, cx, cy, hw, hh, npts=16, p=2.3)
             ducts.append(ring)
         dv, df, dqc, dcs, dce = loft_rings(ducts)
         dfm = [0] * len(df)
@@ -544,7 +544,7 @@ def build_canopy_buf():
 
 def build_wing_buf(sgn):
     keys = []
-    xs = [0.72, 1.15, 1.70, 2.25, 2.52, 2.62, 2.92]
+    xs = [0.40, 0.72, 1.15, 1.70, 2.25, 2.52, 2.62, 2.92]
     for x in xs:
         u = (x - 0.72) / (2.92 - 0.72)
         le = lerp(-0.92, 0.60, u)
@@ -556,8 +556,6 @@ def build_wing_buf(sgn):
     nper = 14
     segs = len(keys) - 1
     fm = [0] * len(f)
-    for i in range(segs - 1):  # 最後一段（2.62→2.92）橘色翼尖帶
-        pass
     for i in range(segs):
         for k in range(nper):
             fm[i * nper + k] = 1 if i == segs - 1 else 0
@@ -710,8 +708,8 @@ def build_nozzle_buf():
             ro, ri = [], []
             for side in (-1.0, 0.0, 1.0):
                 a = a0 + side * half_ang
-                ro.append(Vector((math.cos(a) * (r + 0.006), math.sin(a) * (r + 0.006), t * 0.56)))
-                ri.append(Vector((math.cos(a) * (r - 0.006), math.sin(a) * (r - 0.006), t * 0.56)))
+                ro.append(Vector((math.cos(a) * (r + 0.011), math.sin(a) * (r + 0.011), t * 0.56)))
+                ri.append(Vector((math.cos(a) * (r - 0.011), math.sin(a) * (r - 0.011), t * 0.56)))
             rows_out.append(ro)
             rows_in.append(ri)
         v = []
@@ -1047,7 +1045,7 @@ def main():
         cams = [
             ('jet_hero', make_camera('cam_hero', (5.6, 7.2, 3.1), (0.0, 0.3, 0.35), 50.0, studio_col)),
             ('jet_rear', make_camera('cam_rear', (-5.2, -7.0, 2.9), (0.0, -0.4, 0.35), 50.0, studio_col)),
-            ('jet_top', make_camera('cam_top', (0.2, 0.6, 11.0), (0.0, 0.2, 0.0), 44.0, studio_col)),
+            ('jet_top', make_camera('cam_top', (0.0, 0.05, 15.2), (0.0, 0.05, 0.0), 50.0, studio_col)),
         ]
         for fname, cam in cams:
             scene.camera = cam
