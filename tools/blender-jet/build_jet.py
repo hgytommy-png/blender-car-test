@@ -1050,7 +1050,7 @@ def build_detail_maps(size):
             while t < 1.0:
                 if rng.uniform() > 0.06:
                     jx, jy = rng.uniform(-0.0012, 0.0012, 2)
-                    rivets.append((sx + 0.011 * side + jx, t + jy, 0.0034, 0.85))
+                    rivets.append((sx + 0.011 * side + jx, t + jy, 0.0042, 0.9))
                 t += 0.052
     for colx, sy in ((0.0, 0.27), (0.5, 0.79)):
         for side in (-1.0, 1.0):
@@ -1058,7 +1058,7 @@ def build_detail_maps(size):
             while t < colx + 0.49:
                 if rng.uniform() > 0.06:
                     jx, jy = rng.uniform(-0.0012, 0.0012, 2)
-                    rivets.append((t + jx, sy + 0.011 * side + jy, 0.0034, 0.85))
+                    rivets.append((t + jx, sy + 0.011 * side + jy, 0.0042, 0.9))
                 t += 0.052
 
     def rrect(ux, vy, hw, hh, rad):
@@ -1073,7 +1073,7 @@ def build_detail_maps(size):
     hatch_b = _groove(np.abs(hatch_d), 0.0026)
     hatch_in = _sstep(0.0, -0.004, hatch_d)
     for (hx, hy) in ((0.208, 0.65), (0.332, 0.65), (0.208, 0.71), (0.332, 0.71)):
-        rivets.append((hx, hy, 0.0048, 1.2))
+        rivets.append((hx, hy, 0.0055, 1.25))
     louver_d = rrect(0.75, 0.17, 0.06, 0.034, 0.012)
     louver_b = _groove(np.abs(louver_d), 0.0024)
     louver_in = _sstep(0.0, -0.003, louver_d)
@@ -1128,7 +1128,7 @@ def build_detail_maps(size):
          + 0.42 * rivet_dome - 0.32 * scratch + 0.035 * grain)
     du = (np.roll(H, -1, axis=1) - np.roll(H, 1, axis=1)) * 0.5
     dv = (np.roll(H, -1, axis=0) - np.roll(H, 1, axis=0)) * 0.5
-    NS = 3.2
+    NS = 4.0
     nx = -du * NS
     ny = dv * NS
     nz = np.ones_like(nx)
@@ -1167,9 +1167,9 @@ def write_detail_textures(out_dir, size):
         metal_rgb = np.array([0.42, 0.45, 0.49], np.float32)
         lit = np.ones((n, n), np.float32)
         lit *= 1.0 + 0.040 * m['tone']
-        lit *= 1.0 - 0.44 * m['seam'] - 0.26 * m['hatch_b'] - 0.26 * m['louver_b'] - 0.55 * m['slots']
-        lit *= 1.0 - 0.30 * (1.0 - m['louver_in']) - 0.05 * (1.0 - m['hatch_in'])
-        lit *= 1.0 - 0.16 * m['rivet_ring'] + 0.05 * m['rivet_dome']
+        lit *= 1.0 - 0.48 * m['seam'] - 0.28 * m['hatch_b'] - 0.28 * m['louver_b'] - 0.55 * m['slots']
+        lit *= 1.0 - 0.18 * m['louver_in'] * (1.0 - 0.6 * m['slots']) - 0.05 * m['hatch_in']
+        lit *= 1.0 - 0.22 * m['rivet_ring'] + 0.05 * m['rivet_dome']
         lit *= 1.0 - 0.07 * m['grime'] - 0.05 * (m['grime_w'] - 0.5)
         lit *= 1.0 + 0.012 * m['grain']
         col_lin = base[None, None, :] * np.clip(lit, 0.35, 1.25)[:, :, None]
@@ -1242,7 +1242,7 @@ def apply_detail_textures(mats, out_dir):
         tn.location = (-640, 40)
         nm = nt.nodes.new('ShaderNodeNormalMap')
         nm.location = (-340, 40)
-        nm.inputs['Strength'].default_value = 0.85
+        nm.inputs['Strength'].default_value = 1.0
         nt.links.new(tn.outputs['Color'], nm.inputs['Color'])
         nt.links.new(nm.outputs['Normal'], bsdf.inputs['Normal'])
         to = nt.nodes.new('ShaderNodeTexImage')

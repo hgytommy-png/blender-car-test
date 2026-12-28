@@ -7,12 +7,13 @@
 
 ```
 tools/blender-jet/build_jet.py  ──(GitHub Actions: blender --background --python)──▶ tools/blender-jet/out/
-.github/workflows/blender-jet.yml                                                    ├─ gy1.glb      玩家機模型（分件節點＋PBR 材質、無外部貼圖）
+.github/workflows/blender-jet.yml                                                    ├─ gy1.glb      玩家機模型（分件節點＋PBR 材質＋內嵌細節貼圖）
                                                                                      ├─ gy1.blend    完整 .blend（含攝影棚，可再編輯）
                                                                                      ├─ jet_hero.png 前 3/4 渲染
                                                                                      ├─ jet_rear.png 後 3/4 渲染
                                                                                      ├─ jet_top.png  俯視渲染
-                                                                                     └─ stats.json   三角面／分件／材質統計
+                                                                                     ├─ tex/         細節貼圖 PNG（albedo／normal／ORM，已內嵌進 GLB）
+                                                                                     └─ stats.json   三角面／分件／材質／貼圖統計
 ```
 
 - 觸發：push（`tools/blender-jet/**` 或 workflow）或手動 `Actions → Blender Jet Build → Run workflow`。
@@ -34,6 +35,20 @@ tools/blender-jet/build_jet.py  ──(GitHub Actions: blender --background --py
 - 座標：腳本內用遊戲座標，輸出時 `gb(x, y, z) = (x, −z, y)` 轉 Blender（Z 上、機鼻 +Y），glTF 匯出後即為 Y 上、機頭 −Z（與原程序化 GY-1 相同）。
 - 外觀：金屬淺灰機體（clearcoat PBR）＋橘色翼尖／垂尾尖識別帶、深色不透明座艙罩、12 花瓣噴嘴、可收放起落架與艙門、
   翼下掛架＋飛彈、翼尖滑軌＋飛彈、空速管、IRST 光電球、天線與紅綠白航行燈。
+
+## 細節貼圖（PBR）
+
+腳本以 NumPy 程序化產生可平鋪的蒙皮細節（`--tex 512`，預設 512²；每張覆蓋 `TEX_TILE_M = 1.2 m`）：
+
+- **Albedo**（逐材質家族著色：paint／orange／panel／metal／dark／nozzle／tire）：面板色差、縫隙與百葉髒污、
+  鉚釘環、刮痕（塗裝刮痕露出底層金屬色）。
+- **Normal Map**（共用，切線空間 OpenGL／glTF +Y）：面板縫與檢修蓋凹槽、百葉通風口與 5 道葉片、鉚釘凸點、
+  細微刮痕、油罐效應低頻起伏與細顆粒。由高度場取梯度正規化產生。
+- **ORM**（R＝AO、G＝roughness、B＝metallic；paint／metal／dark／nozzle／rubber 五組）：縫隙與鉚釘周圍加深遮蔽、
+  粗糙度隨髒污與面板變化、刮痕提高金屬度。
+- UV：所有分件以絕對遊戲座標做立方投影（除以 1.2 m），貼圖在 glTF 以 REPEAT 平鋪；匯出開啟 `export_tangents`。
+- 節點：Principled BSDF 的 Base Color／Normal／Roughness／Metallic 分別接上貼圖，AO 經 `glTF Material Output`
+  節點群組輸出 occlusionTexture。艙罩與航行燈維持無貼圖材質。
 
 ## 遊戲端整合
 
