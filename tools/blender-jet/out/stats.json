@@ -67,8 +67,8 @@
     "JetTire",
     "StudioFloor"
   ],
-  "glb_bytes": 228500,
-  "blend_bytes": 184990,
+  "glb_bytes": 228504,
+  "blend_bytes": 185937,
   "renders": [
     "jet_hero.png",
     "jet_rear.png",
@@ -76,6 +76,6 @@
   ],
   "render_samples": 36,
   "render_resolution": "960x600",
-  "build_seconds": 49.0,
+  "build_seconds": 54.7,
   "headless": true
 }
