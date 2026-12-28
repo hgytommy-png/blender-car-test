@@ -63,6 +63,7 @@ jobs:
             tools/blender-jet/out/jet_rear.png
             tools/blender-jet/out/jet_top.png
             tools/blender-jet/out/stats.json
+            tools/blender-jet/out/tex/
           if-no-files-found: error
           retention-days: 30
 

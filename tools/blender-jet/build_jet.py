@@ -22,8 +22,14 @@ import sys
 import os
 import json
 import time
+import zlib
+import struct
 import argparse
+import numpy as np
 from mathutils import Vector, Matrix, Euler
+
+# 細節貼圖（normal／albedo／ORM）每張平鋪覆蓋的實際尺寸（公尺）：UV 以絕對座標除以這個值。
+TEX_TILE_M = 1.2
 
 # ── 參數 ────────────────────────────────────────────────────────────────────
 def parse_args():
@@ -33,6 +39,7 @@ def parse_args():
     p.add_argument('--out', default='out')
     p.add_argument('--samples', type=int, default=36)
     p.add_argument('--res', default='960x600')
+    p.add_argument('--tex', type=int, default=512)
     p.add_argument('--no-render', action='store_true')
     return p.parse_args(args)
 
@@ -162,6 +169,29 @@ def emit_part(name, pivot_game, buf, mats, parent, collection, smooth=True,
     me = bpy.data.meshes.new(name + 'Mesh')
     me.from_pydata(verts, [], [tuple(f) for f in buf.f])
     me.validate()
+    # UV：立方投影（以絕對遊戲座標／TEX_TILE_M），細節貼圖以真實尺寸平鋪、跨分件連續。
+    uv_layer = me.uv_layers.new(name='UVMap')
+    npoly = min(len(me.polygons), len(buf.f))
+    for pi in range(npoly):
+        face = buf.f[pi]
+        p0, p1, p2 = buf.v[face[0]], buf.v[face[1]], buf.v[face[2]]
+        e1x, e1y, e1z = p1.x - p0.x, p1.y - p0.y, p1.z - p0.z
+        e2x, e2y, e2z = p2.x - p0.x, p2.y - p0.y, p2.z - p0.z
+        nx = e1y * e2z - e1z * e2y
+        ny = e1z * e2x - e1x * e2z
+        nz = e1x * e2y - e1y * e2x
+        ax, ay, az = abs(nx), abs(ny), abs(nz)
+        poly = me.polygons[pi]
+        ls = poly.loop_start
+        for k, vi in enumerate(face):
+            co = buf.v[vi]
+            if ax >= ay and ax >= az:
+                uvv = (co.y / TEX_TILE_M, co.z / TEX_TILE_M)
+            elif ay >= az:
+                uvv = (co.x / TEX_TILE_M, co.z / TEX_TILE_M)
+            else:
+                uvv = (co.x / TEX_TILE_M, co.y / TEX_TILE_M)
+            uv_layer.data[ls + k].uv = uvv
     for m in mats:
         me.materials.append(m)
     for p, mi in zip(me.polygons, buf.fm):
@@ -925,6 +955,313 @@ def make_camera(name, loc, target, lens, collection):
     return ob
 
 
+# ── 細節貼圖（Albedo／Normal／Roughness／Metallic／AO）：程序化可平鋪 ────────────
+def _u8(a):
+    return np.clip(a * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+
+def _write_png(path, rgb):
+    h, w, _ = rgb.shape
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        raw.extend(rgb[y].tobytes())
+
+    def chunk(tag, data):
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+
+    ihdr = struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)
+    with open(path, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n')
+        f.write(chunk(b'IHDR', ihdr))
+        f.write(chunk(b'IDAT', zlib.compress(bytes(raw), 9)))
+        f.write(chunk(b'IEND', b''))
+
+
+def _pblur(a, sig_u, sig_v=None):
+    """週期性高斯模糊（FFT），讓貼圖四邊可平鋪。"""
+    if sig_v is None:
+        sig_v = sig_u
+    h, w = a.shape
+    fy = np.fft.fftfreq(h)[:, None]
+    fx = np.fft.fftfreq(w)[None, :]
+    k = np.exp(-2.0 * (np.pi ** 2) * ((sig_u * fx) ** 2 + (sig_v * fy) ** 2))
+    return np.real(np.fft.ifft2(np.fft.fft2(a) * k)).astype(np.float32)
+
+
+def _sstep(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0 if e1 != e0 else 1e-9), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _groove(d, w):
+    """距離 d 處的溝槽遮罩：中心 1、外緣 0。"""
+    return 1.0 - _sstep(w * 0.45, w * 1.7, d)
+
+
+def _srgb_u8(lin):
+    c = np.clip(lin, 0.0, 1.0)
+    s = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1.0 / 2.4) - 0.055)
+    return _u8(s)
+
+
+# albedo 家族：(hex 顏色, 基準粗糙度, 基準金屬度, 是否掉漆露金屬, ORM 家族)
+TEX_FAMILY = {
+    'paint':  ('#c8ccd1', 0.36, 0.30, True,  'paint'),
+    'orange': ('#e2571a', 0.34, 0.25, True,  'paint'),
+    'panel':  ('#6f757d', 0.44, 0.45, True,  'paint'),
+    'metal':  ('#adb3ba', 0.30, 1.00, False, 'metal'),
+    'dark':   ('#27292e', 0.52, 0.35, False, 'dark'),
+    'nozzle': ('#6f6b68', 0.46, 0.75, False, 'nozzle'),
+    'tire':   ('#1e1e1f', 0.86, 0.00, False, 'rubber'),
+}
+# Blender 材質鍵 → albedo 家族
+TEX_MAT_FAMILY = {
+    'paint': 'paint', 'orange': 'orange', 'panel': 'panel', 'metal': 'metal',
+    'dark': 'dark', 'nozzle': 'nozzle', 'tire': 'tire',
+}
+
+
+def build_detail_maps(size):
+    """產生一張可平鋪的蒙皮細節母圖：面板縫、鉚釘、檢修蓋、百葉通風口、刮痕與微表面起伏。"""
+    rng = np.random.RandomState(20260707)
+    n = max(64, int(size))
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    u = (xx + 0.5) / n
+    v = (yy + 0.5) / n
+
+    def wrapd(a, b):
+        d = np.abs(a - b)
+        return np.minimum(d, 1.0 - d)
+
+    # 面板縫：兩欄錯位排列（垂直縫 u=0／0.5；左欄水平縫 v=0.27、右欄 v=0.79）
+    d_vert = np.minimum(wrapd(u, 0.0), wrapd(u, 0.5))
+    row_seam = np.where(u < 0.5, 0.27, 0.79)
+    d_horz = wrapd(v, row_seam)
+    seam = _groove(np.minimum(d_vert, d_horz), 0.0032)
+    col = (u >= 0.5).astype(np.float32)
+    tone = np.where(col < 0.5, np.where(v < 0.27, -0.55, 0.35), np.where(v < 0.79, 0.8, -0.35)).astype(np.float32)
+
+    # 鉚釘（沿焊縫兩側交錯排列）
+    rivets = []
+    for sx in (0.0, 0.5):
+        for side in (-1.0, 1.0):
+            t = 0.026 if side > 0 else 0.0
+            while t < 1.0:
+                if rng.uniform() > 0.06:
+                    jx, jy = rng.uniform(-0.0012, 0.0012, 2)
+                    rivets.append((sx + 0.011 * side + jx, t + jy, 0.0034, 0.85))
+                t += 0.052
+    for colx, sy in ((0.0, 0.27), (0.5, 0.79)):
+        for side in (-1.0, 1.0):
+            t = colx + (0.026 if side > 0 else 0.0)
+            while t < colx + 0.49:
+                if rng.uniform() > 0.06:
+                    jx, jy = rng.uniform(-0.0012, 0.0012, 2)
+                    rivets.append((t + jx, sy + 0.011 * side + jy, 0.0034, 0.85))
+                t += 0.052
+
+    def rrect(ux, vy, hw, hh, rad):
+        qx = np.abs(wrapd(u, ux)) - (hw - rad)
+        qy = np.abs(wrapd(v, vy)) - (hh - rad)
+        ax = np.maximum(qx, 0.0)
+        ay = np.maximum(qy, 0.0)
+        return np.sqrt(ax * ax + ay * ay) + np.minimum(np.maximum(qx, qy), 0.0) - rad
+
+    # 檢修蓋（左欄下半）與百葉通風口（右欄上半）輪廓與加大的固定扣
+    hatch_d = rrect(0.27, 0.68, 0.085, 0.05, 0.016)
+    hatch_b = _groove(np.abs(hatch_d), 0.0026)
+    hatch_in = _sstep(0.0, -0.004, hatch_d)
+    for (hx, hy) in ((0.208, 0.65), (0.332, 0.65), (0.208, 0.71), (0.332, 0.71)):
+        rivets.append((hx, hy, 0.0048, 1.2))
+    louver_d = rrect(0.75, 0.17, 0.06, 0.034, 0.012)
+    louver_b = _groove(np.abs(louver_d), 0.0024)
+    louver_in = _sstep(0.0, -0.003, louver_d)
+    slots = np.zeros((n, n), np.float32)
+    for i in range(5):
+        sv = 0.17 + (i - 2) * 0.0105
+        slots = np.maximum(slots, _groove(np.abs(v - sv), 0.0017) * louver_in)
+
+    rivet_dome = np.zeros((n, n), np.float32)
+    rivet_ring = np.zeros((n, n), np.float32)
+    for (rx, ry, rr, rh) in rivets:
+        dxa = u - rx
+        dxa -= np.round(dxa)
+        dya = v - ry
+        dya -= np.round(dya)
+        dist = np.sqrt(dxa * dxa + dya * dya)
+        dome = 1.0 - _sstep(rr * 0.25, rr, dist)
+        rivet_dome = np.maximum(rivet_dome, dome * (rh * 0.4))
+        ring = _groove(np.abs(dist - rr * 1.08), rr * 0.45)
+        rivet_ring = np.maximum(rivet_ring, ring)
+
+    # 刮痕（細線，週期性）
+    scratch = np.zeros((n, n), np.float32)
+    for _ in range(26):
+        x0, y0 = rng.uniform(0.0, 1.0, 2)
+        ang = rng.uniform(0.0, math.pi)
+        ln = rng.uniform(0.012, 0.06)
+        c, s = math.cos(ang), math.sin(ang)
+        dx = u - x0
+        dx -= np.round(dx)
+        dy = v - y0
+        dy -= np.round(dy)
+        along = dx * c + dy * s
+        perp = -dx * s + dy * c
+        t = np.clip(along / ln, 0.0, 1.0)
+        ex = along - t * ln
+        dist = np.sqrt(perp * perp + ex * ex)
+        scratch = np.maximum(scratch, _groove(dist, 0.0011) * rng.uniform(0.45, 0.95))
+
+    # 微表面：細顆粒、拉絲條紋、大尺度起伏（油罐效應）
+    grain = _pblur(rng.randn(n, n).astype(np.float32), 0.7)
+    grain /= (np.std(grain) + 1e-6)
+    streak = _pblur(rng.randn(n, n).astype(np.float32), 16.0, 1.1)
+    streak /= (np.std(streak) + 1e-6)
+    lowfreq = _pblur(rng.randn(n, n).astype(np.float32), 38.0, 38.0)
+    lowfreq /= (np.std(lowfreq) + 1e-6)
+    grime = np.clip(0.5 + 0.28 * streak + 0.22 * lowfreq, 0.0, 1.0) * (0.35 + 0.65 * seam)
+    grime_w = np.clip(0.5 + 0.30 * streak + 0.20 * lowfreq, 0.0, 1.0)
+
+    # 高度場 → 切線空間法線（OpenGL／glTF：+Y 朝上）
+    H = (0.22 * lowfreq - 0.62 * seam - 0.55 * hatch_b - 0.50 * louver_b - 0.62 * slots
+         + 0.42 * rivet_dome - 0.32 * scratch + 0.035 * grain)
+    du = (np.roll(H, -1, axis=1) - np.roll(H, 1, axis=1)) * 0.5
+    dv = (np.roll(H, -1, axis=0) - np.roll(H, 1, axis=0)) * 0.5
+    NS = 3.2
+    nx = -du * NS
+    ny = dv * NS
+    nz = np.ones_like(nx)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    normal = np.stack([_u8(nx * inv * 0.5 + 0.5), _u8(ny * inv * 0.5 + 0.5), _u8(nz * inv * 0.5 + 0.5)], axis=2)
+
+    # 遮蔽（AO）
+    seam_soft = _pblur(seam, 1.6)
+    ao = (1.0 - 0.50 * seam_soft - 0.42 * _pblur(hatch_b, 1.2) - 0.42 * _pblur(louver_b, 1.2)
+          - 0.55 * _pblur(slots, 1.0) - 0.22 * _pblur(rivet_ring, 0.8) - 0.10 * grime_w * seam_soft)
+    ao = _pblur(ao, 1.0)
+    ao = np.clip(ao, 0.30, 1.0)
+
+    return {
+        'n': n, 'seam': seam, 'tone': tone, 'hatch_b': hatch_b, 'hatch_in': hatch_in,
+        'louver_b': louver_b, 'louver_in': louver_in, 'slots': slots,
+        'rivet_dome': rivet_dome, 'rivet_ring': rivet_ring, 'scratch': scratch,
+        'grain': grain, 'grime': grime, 'grime_w': grime_w, 'ao': ao, 'normal': normal,
+    }
+
+
+def write_detail_textures(out_dir, size):
+    """把細節貼圖寫成 PNG（albedo 逐材質家族著色、normal 共用、ORM 依表面類型分組），回傳檔案清單。"""
+    tex_dir = os.path.join(out_dir, 'tex')
+    os.makedirs(tex_dir, exist_ok=True)
+    m = build_detail_maps(size)
+    files = []
+    normal_path = os.path.join(tex_dir, 'jet_detail_normal.png')
+    _write_png(normal_path, m['normal'])
+    files.append(normal_path)
+    n = m['n']
+    written_orm = set()
+    for fam, spec in TEX_FAMILY.items():
+        hex_col, rough0, metal0, wear, orm_key = spec
+        base = np.array(hex_linear(hex_col)[:3], np.float32)
+        metal_rgb = np.array([0.42, 0.45, 0.49], np.float32)
+        lit = np.ones((n, n), np.float32)
+        lit *= 1.0 + 0.040 * m['tone']
+        lit *= 1.0 - 0.44 * m['seam'] - 0.26 * m['hatch_b'] - 0.26 * m['louver_b'] - 0.55 * m['slots']
+        lit *= 1.0 - 0.30 * (1.0 - m['louver_in']) - 0.05 * (1.0 - m['hatch_in'])
+        lit *= 1.0 - 0.16 * m['rivet_ring'] + 0.05 * m['rivet_dome']
+        lit *= 1.0 - 0.07 * m['grime'] - 0.05 * (m['grime_w'] - 0.5)
+        lit *= 1.0 + 0.012 * m['grain']
+        col_lin = base[None, None, :] * np.clip(lit, 0.35, 1.25)[:, :, None]
+        if wear:
+            sc = np.clip(m['scratch'] * 0.85, 0.0, 1.0)[:, :, None]
+            col_lin = col_lin * (1.0 - sc) + metal_rgb[None, None, :] * sc
+        else:
+            col_lin = col_lin * (1.0 + 0.10 * m['scratch'])[:, :, None]
+        alb_path = os.path.join(tex_dir, 'jet_%s_albedo.png' % fam)
+        _write_png(alb_path, _srgb_u8(col_lin))
+        files.append(alb_path)
+
+        # ORM：R＝AO，G＝roughness，B＝metallic（同 orm_key 的家族共用一張）
+        if orm_key not in written_orm:
+            written_orm.add(orm_key)
+            rough = (rough0 + 0.030 * m['tone'] + 0.24 * m['seam'] + 0.16 * m['hatch_b']
+                     + 0.14 * m['louver_b'] + 0.26 * m['slots'] + 0.10 * m['rivet_ring']
+                     + 0.05 * m['grime_w'] - 0.10 * m['scratch'] + 0.012 * m['grain'])
+            metal = (metal0 + 0.05 * m['tone'] - 0.16 * m['seam'] - 0.05 * m['grime']
+                     + (0.55 if wear else 0.04) * m['scratch'])
+            orm = np.stack([_u8(m['ao']), _u8(np.clip(rough, 0.04, 1.0)), _u8(np.clip(metal, 0.0, 1.0))], axis=2)
+            orm_path = os.path.join(tex_dir, 'jet_%s_orm.png' % orm_key)
+            _write_png(orm_path, orm)
+            files.append(orm_path)
+    return files
+
+
+def apply_detail_textures(mats, out_dir):
+    """把細節貼圖接進各材質的 Principled BSDF（Base Color／Normal／Roughness／Metallic／AO）。"""
+    tex_dir = os.path.join(out_dir, 'tex')
+
+    def load_img(name, srgb):
+        p = os.path.join(tex_dir, name)
+        img = bpy.data.images.load(p, check_existing=True)
+        try:
+            img.colorspace_settings.name = 'sRGB' if srgb else 'Non-Color'
+        except Exception:
+            pass
+        return img
+
+    nrm = load_img('jet_detail_normal.png', False)
+
+    def gltf_occ_group():
+        grp = bpy.data.node_groups.get('glTF Material Output')
+        if grp is None:
+            grp = bpy.data.node_groups.new('glTF Material Output', 'ShaderNodeTree')
+            try:
+                grp.interface.new_socket(name='Occlusion', in_out='INPUT', socket_type='NodeSocketFloat')
+            except Exception:
+                pass
+        return grp
+
+    for key, fam in TEX_MAT_FAMILY.items():
+        material = mats.get(key)
+        if material is None or material.node_tree is None:
+            continue
+        orm_key = TEX_FAMILY[fam][4]
+        alb = load_img('jet_%s_albedo.png' % fam, True)
+        orm = load_img('jet_%s_orm.png' % orm_key, False)
+        nt = material.node_tree
+        bsdf = nt.nodes.get('Principled BSDF')
+        if bsdf is None:
+            continue
+        ta = nt.nodes.new('ShaderNodeTexImage')
+        ta.image = alb
+        ta.location = (-640, 320)
+        nt.links.new(ta.outputs['Color'], bsdf.inputs['Base Color'])
+        tn = nt.nodes.new('ShaderNodeTexImage')
+        tn.image = nrm
+        tn.location = (-640, 40)
+        nm = nt.nodes.new('ShaderNodeNormalMap')
+        nm.location = (-340, 40)
+        nm.inputs['Strength'].default_value = 0.85
+        nt.links.new(tn.outputs['Color'], nm.inputs['Color'])
+        nt.links.new(nm.outputs['Normal'], bsdf.inputs['Normal'])
+        to = nt.nodes.new('ShaderNodeTexImage')
+        to.image = orm
+        to.location = (-640, -260)
+        sep = nt.nodes.new('ShaderNodeSeparateColor')
+        sep.location = (-340, -260)
+        nt.links.new(to.outputs['Color'], sep.inputs['Color'])
+        nt.links.new(sep.outputs['Green'], bsdf.inputs['Roughness'])
+        nt.links.new(sep.outputs['Blue'], bsdf.inputs['Metallic'])
+        try:
+            gn = nt.nodes.new('ShaderNodeGroup')
+            gn.node_tree = gltf_occ_group()
+            gn.location = (-340, -560)
+            nt.links.new(sep.outputs['Red'], gn.inputs['Occlusion'])
+        except Exception:
+            pass
+
+
 # ── 主程式 ──────────────────────────────────────────────────────────────────
 def main():
     args = parse_args()
@@ -941,6 +1278,10 @@ def main():
     scene.collection.children.link(studio_col)
 
     mats = build_materials()
+    tex_files = []
+    if args.tex and args.tex > 0:
+        tex_files = write_detail_textures(out_dir, args.tex)
+        apply_detail_textures(mats, out_dir)
     root = emit_empty('gy1', (0, 0, 0), None, jet_col)
 
     # 機身（主體＋背脊＋進氣道）
@@ -1015,9 +1356,10 @@ def main():
         bpy.ops.export_scene.gltf(
             filepath=glb_path, export_format='GLB', use_selection=True,
             export_apply=True, export_materials='EXPORT', export_cameras=False,
-            export_lights=False, export_yup=True, export_animations=False)
+            export_lights=False, export_yup=True, export_animations=False,
+            export_tangents=True)
     except TypeError:
-        bpy.ops.export_scene.gltf(filepath=glb_path, export_format='GLB', use_selection=True)
+        bpy.ops.export_scene.gltf(filepath=glb_path, export_format='GLB', use_selection=True, export_tangents=True)
 
     # 渲染
     render_files = []
@@ -1074,6 +1416,9 @@ def main():
         'glb_bytes': os.path.getsize(glb_path) if os.path.exists(glb_path) else 0,
         'blend_bytes': os.path.getsize(blend_path) if os.path.exists(blend_path) else 0,
         'renders': render_files,
+        'texture_tile_m': TEX_TILE_M,
+        'textures': [os.path.relpath(p, out_dir).replace('\\', '/') for p in tex_files],
+        'texture_bytes': {os.path.basename(p): os.path.getsize(p) for p in tex_files},
         'render_samples': args.samples,
         'render_resolution': args.res,
         'build_seconds': round(time.time() - t0, 1),
