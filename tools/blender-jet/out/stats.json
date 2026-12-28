@@ -67,8 +67,8 @@
     "JetTire",
     "StudioFloor"
   ],
-  "glb_bytes": 3124332,
-  "blend_bytes": 230647,
+  "glb_bytes": 2543176,
+  "blend_bytes": 230269,
   "renders": [
     "jet_hero.png",
     "jet_rear.png",
@@ -91,22 +91,22 @@
     "tex/jet_rubber_orm.png"
   ],
   "texture_bytes": {
-    "jet_detail_normal.png": 543471,
-    "jet_paint_albedo.png": 162624,
-    "jet_paint_orm.png": 279573,
-    "jet_orange_albedo.png": 164865,
-    "jet_panel_albedo.png": 136169,
-    "jet_metal_albedo.png": 160969,
-    "jet_metal_orm.png": 246760,
-    "jet_dark_albedo.png": 75078,
-    "jet_dark_orm.png": 279277,
-    "jet_nozzle_albedo.png": 115879,
-    "jet_nozzle_orm.png": 276078,
-    "jet_tire_albedo.png": 48060,
-    "jet_rubber_orm.png": 248056
+    "jet_detail_normal.png": 289021,
+    "jet_paint_albedo.png": 133407,
+    "jet_paint_orm.png": 246708,
+    "jet_orange_albedo.png": 131112,
+    "jet_panel_albedo.png": 111189,
+    "jet_metal_albedo.png": 132412,
+    "jet_metal_orm.png": 212426,
+    "jet_dark_albedo.png": 60801,
+    "jet_dark_orm.png": 246014,
+    "jet_nozzle_albedo.png": 94802,
+    "jet_nozzle_orm.png": 243284,
+    "jet_tire_albedo.png": 38703,
+    "jet_rubber_orm.png": 215843
   },
   "render_samples": 36,
   "render_resolution": "960x600",
-  "build_seconds": 99.5,
+  "build_seconds": 50.3,
   "headless": true
 }
