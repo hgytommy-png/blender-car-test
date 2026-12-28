@@ -31,9 +31,11 @@ tools/blender-car/build_car.py  ──(GitHub Actions: blender --background --py
 
 ## iPhone 驗收方式
 
-1. 在 GitHub Actions 的執行頁面下載 `blender-car-output` artifact（zip，內含 `car.glb` 與三張渲染圖）。
-2. 或直接看 `tools/blender-car/out/` 內的渲染圖（GitHub 可預覽 PNG）。
-3. 想轉動模型：把 `car.glb` 下載到「檔案」App，在正式遊戲的資產檢視台（`tools/asset-viewer.html`）用「GLB 檔案匯入」載入即可檢視材質與各通道（不需要改遊戲）。
+1. 互動檢視（不用改遊戲、只讀取這顆 GLB）：FreeMilk 預覽的 `tools/blender-car/viewer.html`（例：`https://gy-babylonjs-35jh--preview.freemilk.app/tools/blender-car/viewer.html`）——可拖曳旋轉、雙指縮放、切換車色、線框、自動旋轉。它是獨立的測試頁，正式遊戲的 `index.html`／`src/` 沒有被修改。
+2. 在 GitHub Actions 的執行頁面下載 `blender-car-output` artifact（zip，內含 `car.glb` 與三張渲染圖與 stats.json）。
+3. 或直接看 `tools/blender-car/out/` 內的渲染圖（GitHub 可預覽 PNG）。
+4. 想用正式遊戲的資產檢視台：把 `car.glb` 下載到「檔案」App，在 `tools/asset-viewer.html` 用「GLB 檔案匯入」載入即可檢視材質與各通道。
+5. GitHub Pages 未啟用（Actions 的 GITHUB_TOKEN 不能在 repo 設定裡建立 Pages 站）；要啟用請在 repo 設定 → Pages → Source 選 GitHub Actions，再手動執行 workflow 即可（workflow 目前只跑建置與 artifact）。
 
 ## 本機執行
 

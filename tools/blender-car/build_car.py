@@ -405,8 +405,8 @@ BODY_KEYS = [
     (-1.33, 0.985, 0.16, 0.90),
     (-1.75, 0.965, 0.17, 0.92),
     (-2.05, 0.925, 0.22, 0.94),
-    (-2.22, 0.84, 0.30, 0.905),
-    (-2.27, 0.66, 0.40, 0.84),
+    (-2.16, 0.87, 0.28, 0.92),
+    (-2.21, 0.64, 0.40, 0.84),
 ]
 
 # 座艙（鑰匙點：y, 底部半寬, 頂高；底部固定 0.80 沉入車身）
@@ -430,7 +430,7 @@ RIM_R = 0.255           # 輪圈半徑
 AXLE_F = 1.42
 AXLE_R = -1.33
 WHEEL_X = 0.85          # 輪心 |x|
-ARCH_R = 0.415          # 輪拱切口半徑（細分後內縮成約 0.39；頂端不切穿前葉子板）
+ARCH_R = 0.40           # 輪拱切口半徑（頂端 0.76 低於前葉子板，不切穿引擎蓋）
 
 BODY_NPTS = 32
 BODY_P_TOP = 3.0
@@ -479,8 +479,8 @@ def surface_band_data(sgn, y0, y1, z0, z1, off_out, off_in, nseg=10):
 
 # ── 建構車輛 ────────────────────────────────────────────────────────────────
 def build_car(mats, collection, root):
-    # 1) 車身下段（放樣 → 布林輪拱 → 細分 → 自動銳邊）
-    body_rng_y = [2.27 - i * (4.54 / 22) for i in range(23)]
+    # 1) 車身下段（放樣 → 細分 → 布林輪拱 → 銳邊）
+    body_rng_y = [2.27 - i * (4.48 / 22) for i in range(23)]
     rings = []
     for y in body_rng_y:
         w, zb, zt = interp_keys(BODY_KEYS, y)
@@ -489,12 +489,17 @@ def build_car(mats, collection, root):
     body = new_obj('body', bv, bf, [mats['paint'], mats['dark']], smooth=True,
                    parent=root, collection=collection, recalc=True)
 
-    # 輪拱切口（四顆橫向圓柱，只切兩側 0.50–1.30）；先切再細分，切口會被平滑成圓弧
+    sub = body.modifiers.new('Subsurf', 'SUBSURF')
+    sub.levels = 1
+    sub.render_levels = 1
+    apply_modifiers(body)
+
+    # 輪拱切口（四顆橫向圓柱，只切兩側 0.50–1.30）；細分後再切，切口是乾淨的圓弧
     cut_buf = MeshBuf()
     for yc in (AXLE_F, AXLE_R):
         for sgn in (-1.0, 1.0):
             xa, xb = sorted((sgn * 0.50, sgn * 1.30))
-            cv, cf = cyl_x_data(xa, xb, ARCH_R, segs=40, cy=yc, cz=WHEEL_R)
+            cv, cf = cyl_x_data(xa, xb, ARCH_R, segs=48, cy=yc, cz=WHEEL_R)
             cut_buf.add(cv, cf, 0)
     cutter = new_obj('arch_cutter', cut_buf.v, cut_buf.f, mats['dark'], smooth=False,
                      parent=None, collection=collection, recalc=True)
@@ -512,23 +517,18 @@ def build_car(mats, collection, root):
     except Exception:
         pass
 
-    sub = body.modifiers.new('Subsurf', 'SUBSURF')
-    sub.levels = 1
-    sub.render_levels = 1
-    apply_modifiers(body)
-
-    # 輪拱內壁（圓柱壁與內側壁）全改深色材質、切邊設銳利角度
+    # 輪拱內壁（圓柱壁與內側壁）改深色材質、切邊設銳利角度
     me = body.data
     for p in me.polygons:
         c = p.center
-        if abs(c.x) > 0.455 and abs(c.x) < 1.32:
+        if 0.45 < abs(c.x) < 1.32:
             for yc in (AXLE_F, AXLE_R):
-                if math.hypot(c.y - yc, c.z - WHEEL_R) < ARCH_R + 0.015:
+                if math.hypot(c.y - yc, c.z - WHEEL_R) < ARCH_R + 0.03:
                     p.material_index = 1
                     break
     for p in me.polygons:
         p.use_smooth = True
-    mark_sharp_edges(me, 46.0)
+    mark_sharp_edges(me, 36.0)
     me.update()
 
     # 2) 座艙玻璃罩（放樣 → 屋頂面指定車漆 → 細分）
@@ -611,39 +611,39 @@ def build_car(mats, collection, root):
         return pts
 
     tail_panel = MeshBuf()
-    tp_v, tp_f = prism_data(rounded_rect(0.79, 0.30, 0.13), 0.10, plane='XZ')
-    tail_panel.add(tp_v, tp_f, 0, xform((0.0, -2.195, 0.595)))
+    tp_v, tp_f = prism_data(rounded_rect(0.80, 0.30, 0.13), 0.11, plane='XZ')
+    tail_panel.add(tp_v, tp_f, 0, xform((0.0, -2.215, 0.595)))
     new_obj('rear_panel', tail_panel.v, tail_panel.f, mats['paint'], smooth=False,
             parent=root, collection=collection, recalc=True, bevel=(0.024, 2))
     tail = MeshBuf()
-    tv, tf = box_data(1.08, 0.026, 0.040)
-    tail.add(tv, tf, 0, xform((0.0, -2.253, 0.780)))
+    tv, tf = box_data(1.10, 0.026, 0.040)
+    tail.add(tv, tf, 0, xform((0.0, -2.273, 0.780)))
     for sgn in (-1.0, 1.0):
         wv, wf = box_data(0.16, 0.022, 0.034)
-        tail.add(wv, wf, 0, xform((sgn * 0.585, -2.234, 0.780), (0.0, 0.0, sgn * 0.38)))
+        tail.add(wv, wf, 0, xform((sgn * 0.595, -2.254, 0.780), (0.0, 0.0, sgn * 0.38)))
     new_obj('tail_light', tail.v, tail.f, mats['taillight'], smooth=False, parent=root,
             collection=collection, recalc=True, bevel=(0.006, 2))
     tail_housing = MeshBuf()
-    hv, hf = box_data(1.14, 0.016, 0.064)
-    tail_housing.add(hv, hf, 0, xform((0.0, -2.246, 0.778)))
+    hv, hf = box_data(1.16, 0.016, 0.064)
+    tail_housing.add(hv, hf, 0, xform((0.0, -2.266, 0.778)))
     new_obj('tail_housing', tail_housing.v, tail_housing.f, mats['dark'], smooth=False,
             parent=root, collection=collection, recalc=True, bevel=(0.008, 2))
     plate = MeshBuf()
     pv2, pf2 = box_data(0.40, 0.014, 0.095)
-    plate.add(pv2, pf2, 0, xform((0.0, -2.253, 0.545)))
+    plate.add(pv2, pf2, 0, xform((0.0, -2.273, 0.545)))
     new_obj('plate', plate.v, plate.f, mats['chrome'], smooth=False, parent=root,
             collection=collection, recalc=True, bevel=(0.006, 2))
     spoiler = MeshBuf()
     spv, spf = box_data(1.18, 0.11, 0.020)
-    spoiler.add(spv, spf, 0, xform((0.0, -2.115, 0.944), (math.radians(-6.0), 0.0, 0.0)))
+    spoiler.add(spv, spf, 0, xform((0.0, -2.105, 0.944), (math.radians(-6.0), 0.0, 0.0)))
     new_obj('ducktail', spoiler.v, spoiler.f, mats['carbon'], smooth=False, parent=root,
             collection=collection, recalc=True, bevel=(0.008, 2))
     diff = MeshBuf()
     dv, df = box_data(1.30, 0.20, 0.030)
-    diff.add(dv, df, 0, xform((0.0, -2.200, 0.285), (math.radians(-12.0), 0.0, 0.0)))
+    diff.add(dv, df, 0, xform((0.0, -2.210, 0.285), (math.radians(-12.0), 0.0, 0.0)))
     for i in range(4):
         fv, ff = box_data(0.022, 0.15, 0.065)
-        diff.add(fv, ff, 0, xform((-0.36 + i * 0.24, -2.215, 0.245), (math.radians(-12.0), 0.0, 0.0)))
+        diff.add(fv, ff, 0, xform((-0.36 + i * 0.24, -2.225, 0.245), (math.radians(-12.0), 0.0, 0.0)))
     new_obj('rear_diffuser', diff.v, diff.f, mats['carbon'], smooth=False, parent=root,
             collection=collection, recalc=True, bevel=(0.006, 2))
 
