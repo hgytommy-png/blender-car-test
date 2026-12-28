@@ -1114,7 +1114,7 @@ def build_detail_maps(size):
         scratch = np.maximum(scratch, _groove(dist, 0.0011) * rng.uniform(0.45, 0.95))
 
     # 微表面：細顆粒、拉絲條紋、大尺度起伏（油罐效應）
-    grain = _pblur(rng.randn(n, n).astype(np.float32), 0.7)
+    grain = _pblur(rng.randn(n, n).astype(np.float32), 1.3)
     grain /= (np.std(grain) + 1e-6)
     streak = _pblur(rng.randn(n, n).astype(np.float32), 16.0, 1.1)
     streak /= (np.std(streak) + 1e-6)
@@ -1124,11 +1124,11 @@ def build_detail_maps(size):
     grime_w = np.clip(0.5 + 0.30 * streak + 0.20 * lowfreq, 0.0, 1.0)
 
     # 高度場 → 切線空間法線（OpenGL／glTF：+Y 朝上）
-    H = (0.22 * lowfreq - 0.62 * seam - 0.55 * hatch_b - 0.50 * louver_b - 0.62 * slots
-         + 0.42 * rivet_dome - 0.32 * scratch + 0.035 * grain)
+    H = (0.14 * lowfreq - 0.62 * seam - 0.55 * hatch_b - 0.50 * louver_b - 0.62 * slots
+         + 0.52 * rivet_dome - 0.32 * scratch + 0.012 * grain)
     du = (np.roll(H, -1, axis=1) - np.roll(H, 1, axis=1)) * 0.5
     dv = (np.roll(H, -1, axis=0) - np.roll(H, 1, axis=0)) * 0.5
-    NS = 4.0
+    NS = 3.2
     nx = -du * NS
     ny = dv * NS
     nz = np.ones_like(nx)
