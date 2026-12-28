@@ -216,6 +216,15 @@ def rotate_x(verts, ang, cy=0.0, cz=0.0):
     return out
 
 
+def rotate_z(verts, ang, cx=0.0, cy=0.0):
+    c, s = math.cos(ang), math.sin(ang)
+    out = []
+    for (x, y, z) in verts:
+        dx, dy = x - cx, y - cy
+        out.append((cx + dx * c - dy * s, cy + dx * s + dy * c, z))
+    return out
+
+
 def mirror_x(verts, faces):
     v = [(-p[0], p[1], p[2]) for p in verts]
     f = [tuple(reversed(face)) for face in faces]
@@ -809,19 +818,15 @@ def build_detail_buf(mats_list, mats_map):
         ]
         mv, mf = revolve_data(mis, axis='z', segs=14, center=(sgn * 1.45, -0.335, 0.0))
         buf.add(mv, mf, 0)
-        # 彈翼 ×4（後段）
+        # 彈翼 ×4（後段，X 形）
         for a in range(4):
             ang = math.pi * 0.5 * a + math.pi * 0.25
-            fin = box_data(0.11, 0.012, 0.16) if a % 2 == 0 else box_data(0.012, 0.11, 0.16)
-            fv = []
-            c, s = math.cos(ang), math.sin(ang)
-            for (x, y, z) in fin:
-                # 以半徑偏移旋轉
-                rr = 0.070 + abs(x) + abs(y)
-                fv.append((sgn * 1.45 + c * (rr if abs(x) > abs(y) else 0.0) + (c * 0.075 if abs(x) > abs(y) else -s * 0.075 * 0),
-                           -0.335 + s * (rr if abs(y) >= abs(x) else 0.0) + (s * 0.075 if abs(y) >= abs(x) else c * 0.075 * 0),
-                           z + 0.80))
-            buf.add(fv, fin[1], 2)
+            rad0, rad1 = 0.062, 0.172
+            fin_v, fin_f = box_data(rad1 - rad0, 0.012, 0.16)
+            fin_v = translate(fin_v, (rad0 + rad1) * 0.5, 0.0, 0.0)
+            fin_v = rotate_z(fin_v, ang)
+            fin_v = translate(fin_v, sgn * 1.45, -0.335, 0.80)
+            buf.add(fin_v, fin_f, 2)
     # 翼尖滑軌＋飛彈
     for sgn in (-1.0, 1.0):
         rv, rf = box_data(0.055, 0.075, 0.72)
@@ -834,16 +839,12 @@ def build_detail_buf(mats_list, mats_map):
         buf.add(mv, mf, 0)
         for a in range(4):
             ang = math.pi * 0.5 * a
-            c, s = math.cos(ang), math.sin(ang)
-            fin = box_data(0.085, 0.010, 0.12) if a % 2 == 0 else box_data(0.010, 0.085, 0.12)
-            fv = []
-            for (x, y, z) in fin:
-                base_r = 0.075
-                if abs(x) >= abs(y):
-                    fv.append((sgn * 3.00 + c * base_r + x, -0.10 + s * base_r, z + 0.92))
-                else:
-                    fv.append((sgn * 3.00 + c * base_r, -0.10 + s * base_r + y, z + 0.92))
-            buf.add(fv, fin[1], 2)
+            rad0, rad1 = 0.066, 0.150
+            fin_v, fin_f = box_data(rad1 - rad0, 0.010, 0.12)
+            fin_v = translate(fin_v, (rad0 + rad1) * 0.5, 0.0, 0.0)
+            fin_v = rotate_z(fin_v, ang)
+            fin_v = translate(fin_v, sgn * 3.00, -0.10, 0.92)
+            buf.add(fin_v, fin_f, 2)
     # 空速管
     pv, pf = tube_data((0.0, -0.02, -3.04), (0.0, -0.02, -3.44), 0.014, 0.004, sides=8, caps=True)
     buf.add(pv, pf, 3)
@@ -877,14 +878,13 @@ def build_detail_buf(mats_list, mats_map):
 # ── 攝影棚與渲染 ─────────────────────────────────────────────────────────────
 def build_studio(mats, collection):
     fv, ff = box_data(60.0, 60.0, 0.05)
-    floor = bpy.data.objects.new('studio_floor', None)
     me = bpy.data.meshes.new('studio_floor_mesh')
-    me.from_pydata([gb((p[0], p[1] - 0.025, p[2])) for p in fv], [], ff)
+    # 地板頂面 y = -0.625（輪胎底），厚 0.05
+    me.from_pydata([gb((p[0], p[1] - 0.650, p[2])) for p in fv], [], ff)
     me.validate()
     me.materials.append(mats['floor'])
-    floor.data = me
+    floor = bpy.data.objects.new('studio_floor', me)
     collection.objects.link(floor)
-    # 地板 box_data 轉換：x 右、y 前、z 上 → 轉完後厚度 y
     floor.location = (0.0, 0.0, 0.0)
 
     def add_area(name, loc, target, energy, sx, sy, color=(1.0, 1.0, 1.0)):
