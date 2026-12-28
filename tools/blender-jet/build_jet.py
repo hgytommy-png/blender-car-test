@@ -708,8 +708,8 @@ def build_nozzle_buf():
             ro, ri = [], []
             for side in (-1.0, 0.0, 1.0):
                 a = a0 + side * half_ang
-                ro.append(Vector((math.cos(a) * (r + 0.011), math.sin(a) * (r + 0.011), t * 0.56)))
-                ri.append(Vector((math.cos(a) * (r - 0.011), math.sin(a) * (r - 0.011), t * 0.56)))
+                ro.append(Vector((math.cos(a) * (r + 0.011), math.sin(a) * (r + 0.011), 1.88 + t * 0.56)))
+                ri.append(Vector((math.cos(a) * (r - 0.011), math.sin(a) * (r - 0.011), 1.88 + t * 0.56)))
             rows_out.append(ro)
             rows_in.append(ri)
         v = []
@@ -745,12 +745,12 @@ def build_nozzle_buf():
             a2 = (len(ts) - 1) * 3 + s
             f.append((a2, a2 + 1, base_in + a2 + 1, base_in + a2))
         buf.add(v, f, 0)
-    # 內側暗色排氣道（薄殼）
+    # 內側暗色排氣道（薄殼；中心 z=1.88）
     inner = [(-0.02, 0.300), (0.12, 0.286), (0.46, 0.268), (0.56, 0.315), (0.56, 0.300), (0.46, 0.255), (0.12, 0.272), (-0.02, 0.286)]
-    iv, ifc = revolve_data(inner, axis='z', segs=28)
+    iv, ifc = revolve_data(inner, axis='z', segs=28, center=(0, 0, 1.88))
     buf.add(iv, ifc, 1)
     # 引擎端面（暗）
-    ev, ef = revolve_data([(0.10, 0.24), (0.10, 0.001)], axis='z', segs=20)
+    ev, ef = revolve_data([(0.10, 0.24), (0.10, 0.001)], axis='z', segs=20, center=(0, 0, 1.88))
     buf.add(ev, ef, 1)
     return buf
 
@@ -875,9 +875,9 @@ def build_detail_buf(mats_list, mats_map):
 
 # ── 攝影棚與渲染 ─────────────────────────────────────────────────────────────
 def build_studio(mats, collection):
-    fv, ff = box_data(60.0, 60.0, 0.05)
+    # 地板：遊戲座標 x-z 水平面（厚 0.05，頂面 y = -0.625＝輪胎底）
+    fv, ff = box_data(60.0, 0.05, 60.0)
     me = bpy.data.meshes.new('studio_floor_mesh')
-    # 地板頂面 y = -0.625（輪胎底），厚 0.05
     me.from_pydata([gb((p[0], p[1] - 0.650, p[2])) for p in fv], [], ff)
     me.validate()
     me.materials.append(mats['floor'])
