@@ -69,9 +69,10 @@ jobs:
       - name: Commit generated outputs back to repository
         run: |
           set -euo pipefail
+          rm -f tools/blender-car/out/car.blend1
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add tools/blender-car/out
+          git add -A tools/blender-car/out
           if git diff --cached --quiet; then
             echo "No output changes"
             exit 0
