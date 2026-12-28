@@ -55,7 +55,7 @@
     "TrimDark"
   ],
   "glb_bytes": 471560,
-  "blend_bytes": 330286,
+  "blend_bytes": 331389,
   "renders": [
     "car_hero.png",
     "car_rear.png",
@@ -63,6 +63,6 @@
   ],
   "render_samples": 40,
   "render_resolution": "960x600",
-  "build_seconds": 62.9,
+  "build_seconds": 56.5,
   "headless": true
 }
