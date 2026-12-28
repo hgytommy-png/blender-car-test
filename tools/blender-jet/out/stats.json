@@ -1,17 +1,17 @@
 {
   "tool": "build_jet.py",
   "blender_version": "4.5.18 LTS",
-  "triangles_total": 8048,
+  "triangles_total": 8072,
   "objects": 23,
   "tris_by_object": {
-    "fuselage": 2168,
-    "wingL": 196,
+    "fuselage": 2136,
+    "wingL": 224,
     "elevonL": 60,
     "aileronL": 60,
     "canardL": 80,
     "finL": 120,
     "rudderL": 120,
-    "wingR": 196,
+    "wingR": 224,
     "elevonR": 60,
     "aileronR": 60,
     "canardR": 80,
@@ -67,8 +67,8 @@
     "JetTire",
     "StudioFloor"
   ],
-  "glb_bytes": 228140,
-  "blend_bytes": 184809,
+  "glb_bytes": 228500,
+  "blend_bytes": 184990,
   "renders": [
     "jet_hero.png",
     "jet_rear.png",
@@ -76,6 +76,6 @@
   ],
   "render_samples": 36,
   "render_resolution": "960x600",
-  "build_seconds": 64.9,
+  "build_seconds": 49.0,
   "headless": true
 }
