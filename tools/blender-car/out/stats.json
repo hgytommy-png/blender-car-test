@@ -2,10 +2,10 @@
   "tool": "build_car.py",
   "blender_version": "4.5.18 LTS",
   "paint_hex": "#1b3f8c",
-  "triangles_total": 23980,
+  "triangles_total": 22966,
   "objects": 27,
   "tris_by_object": {
-    "body": 6940,
+    "body": 5926,
     "greenhouse": 7296,
     "headlight_bezel_L": 84,
     "headlight_L": 76,
@@ -54,8 +54,8 @@
     "Tire",
     "TrimDark"
   ],
-  "glb_bytes": 492096,
-  "blend_bytes": 337492,
+  "glb_bytes": 476268,
+  "blend_bytes": 330807,
   "renders": [
     "car_hero.png",
     "car_rear.png",
@@ -63,6 +63,6 @@
   ],
   "render_samples": 40,
   "render_resolution": "960x600",
-  "build_seconds": 107.4,
+  "build_seconds": 54.9,
   "headless": true
 }
