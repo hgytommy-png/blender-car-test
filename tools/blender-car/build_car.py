@@ -216,7 +216,7 @@ def cyl_z_data(radius, z0, z1, segs=16):
 
 
 def prism_data(outline, depth, plane='XZ'):
-    """2D 多邊形（順時針或逆時針）擠出成封閉稜柱。plane='XZ' → 沿 Y 擠出（前後厚度）。"""
+    """2D 多邊形擠出成封閉稜柱；端面用三角扇（避免大 ngon 在倒角後產生扇狀陰影）。"""
     n = len(outline)
     v = []
     for d in (-depth * 0.5, depth * 0.5):
@@ -227,7 +227,29 @@ def prism_data(outline, depth, plane='XZ'):
                 v.append((a, b, d))
             else:
                 v.append((d, a, b))
-    f = [tuple(range(n - 1, -1, -1)), tuple(range(n, 2 * n))]
+    f = []
+    if n <= 4:
+        f.append(tuple(range(n - 1, -1, -1)))
+        f.append(tuple(range(n, 2 * n)))
+    else:
+        ca = len(v)
+        if plane == 'XZ':
+            v.append((sum(p[0] for p in outline) / n, -depth * 0.5, sum(p[1] for p in outline) / n))
+        elif plane == 'XY':
+            v.append((sum(p[0] for p in outline) / n, sum(p[1] for p in outline) / n, -depth * 0.5))
+        else:
+            v.append((-depth * 0.5, sum(p[0] for p in outline) / n, sum(p[1] for p in outline) / n))
+        cb = len(v)
+        if plane == 'XZ':
+            v.append((sum(p[0] for p in outline) / n, depth * 0.5, sum(p[1] for p in outline) / n))
+        elif plane == 'XY':
+            v.append((sum(p[0] for p in outline) / n, sum(p[1] for p in outline) / n, depth * 0.5))
+        else:
+            v.append((depth * 0.5, sum(p[0] for p in outline) / n, sum(p[1] for p in outline) / n))
+        for i in range(n):
+            i1 = (i + 1) % n
+            f.append((ca, i1, i))
+            f.append((cb, n + i, n + i1))
     for i in range(n):
         i1 = (i + 1) % n
         f.append((i, i1, n + i1, n + i))
@@ -495,13 +517,13 @@ def build_car(mats, collection, root):
     sub.render_levels = 1
     apply_modifiers(body)
 
-    # 輪拱內壁改深色材質、切邊設銳利角度
+    # 輪拱內壁（圓柱壁與內側壁）全改深色材質、切邊設銳利角度
     me = body.data
     for p in me.polygons:
         c = p.center
-        if abs(c.x) > 0.47 and c.z < WHEEL_R + ARCH_R + 0.04:
+        if abs(c.x) > 0.455 and abs(c.x) < 1.32:
             for yc in (AXLE_F, AXLE_R):
-                if math.hypot(c.y - yc, c.z - WHEEL_R) < ARCH_R + 0.04:
+                if math.hypot(c.y - yc, c.z - WHEEL_R) < ARCH_R + 0.015:
                     p.material_index = 1
                     break
     for p in me.polygons:
@@ -556,13 +578,13 @@ def build_car(mats, collection, root):
 
     # 3) 車頭：貼合車身表面的細長 LED 燈帶（含深色燈殼）、前進氣口、前下擾流
     for sgn in (-1.0, 1.0):
-        bz_v, bz_f = surface_band_data(sgn, 1.905, 2.125, 0.560, 0.642, 0.0035, -0.004, 10)
+        bz_v, bz_f = surface_band_data(sgn, 1.920, 2.105, 0.570, 0.642, 0.0035, -0.004, 10)
         new_obj('headlight_bezel_' + ('R' if sgn > 0 else 'L'), bz_v, bz_f, mats['dark'],
                 smooth=False, parent=root, collection=collection, recalc=True)
-        lt_v, lt_f = surface_band_data(sgn, 1.950, 2.095, 0.592, 0.612, 0.0075, -0.001, 10)
+        lt_v, lt_f = surface_band_data(sgn, 1.955, 2.075, 0.598, 0.612, 0.0075, -0.001, 9)
         new_obj('headlight_' + ('R' if sgn > 0 else 'L'), lt_v, lt_f, mats['headlight'],
                 smooth=False, parent=root, collection=collection, recalc=True)
-        sg_v, sg_f = surface_band_data(sgn, 1.870, 1.935, 0.586, 0.616, 0.0065, -0.001, 3)
+        sg_v, sg_f = surface_band_data(sgn, 1.885, 1.945, 0.592, 0.612, 0.0065, -0.001, 3)
         new_obj('turn_signal_' + ('R' if sgn > 0 else 'L'), sg_v, sg_f, mats['taillight'],
                 smooth=False, parent=root, collection=collection, recalc=True)
 
@@ -589,26 +611,26 @@ def build_car(mats, collection, root):
         return pts
 
     tail_panel = MeshBuf()
-    tp_v, tp_f = prism_data(rounded_rect(0.72, 0.31, 0.10), 0.11, plane='XZ')
-    tail_panel.add(tp_v, tp_f, 0, xform((0.0, -2.195, 0.600)))
+    tp_v, tp_f = prism_data(rounded_rect(0.79, 0.30, 0.13), 0.10, plane='XZ')
+    tail_panel.add(tp_v, tp_f, 0, xform((0.0, -2.195, 0.595)))
     new_obj('rear_panel', tail_panel.v, tail_panel.f, mats['paint'], smooth=False,
-            parent=root, collection=collection, recalc=True, bevel=(0.020, 2))
+            parent=root, collection=collection, recalc=True, bevel=(0.024, 2))
     tail = MeshBuf()
-    tv, tf = box_data(1.02, 0.028, 0.042)
-    tail.add(tv, tf, 0, xform((0.0, -2.256, 0.795)))
+    tv, tf = box_data(1.08, 0.026, 0.040)
+    tail.add(tv, tf, 0, xform((0.0, -2.253, 0.780)))
     for sgn in (-1.0, 1.0):
-        wv, wf = box_data(0.16, 0.024, 0.036)
-        tail.add(wv, wf, 0, xform((sgn * 0.555, -2.238, 0.795), (0.0, 0.0, sgn * 0.35)))
+        wv, wf = box_data(0.16, 0.022, 0.034)
+        tail.add(wv, wf, 0, xform((sgn * 0.585, -2.234, 0.780), (0.0, 0.0, sgn * 0.38)))
     new_obj('tail_light', tail.v, tail.f, mats['taillight'], smooth=False, parent=root,
             collection=collection, recalc=True, bevel=(0.006, 2))
     tail_housing = MeshBuf()
-    hv, hf = box_data(1.10, 0.018, 0.070)
-    tail_housing.add(hv, hf, 0, xform((0.0, -2.247, 0.793)))
+    hv, hf = box_data(1.14, 0.016, 0.064)
+    tail_housing.add(hv, hf, 0, xform((0.0, -2.246, 0.778)))
     new_obj('tail_housing', tail_housing.v, tail_housing.f, mats['dark'], smooth=False,
             parent=root, collection=collection, recalc=True, bevel=(0.008, 2))
     plate = MeshBuf()
-    pv2, pf2 = box_data(0.40, 0.016, 0.10)
-    plate.add(pv2, pf2, 0, xform((0.0, -2.256, 0.565)))
+    pv2, pf2 = box_data(0.40, 0.014, 0.095)
+    plate.add(pv2, pf2, 0, xform((0.0, -2.253, 0.545)))
     new_obj('plate', plate.v, plate.f, mats['chrome'], smooth=False, parent=root,
             collection=collection, recalc=True, bevel=(0.006, 2))
     spoiler = MeshBuf()
@@ -827,9 +849,9 @@ def main():
         'steel': make_mat('BrakeSteel', (0.14, 0.15, 0.17, 1.0), metallic=0.85, roughness=0.42),
         'caliper': make_mat('CaliperRed', (0.50, 0.03, 0.02, 1.0), metallic=0.2, roughness=0.35),
         'headlight': make_mat('HeadlightLED', (0.85, 0.93, 1.0, 1.0), metallic=0.0, roughness=0.12,
-                              emission=(0.72, 0.86, 1.0, 1.0), emission_strength=7.0),
+                              emission=(0.72, 0.86, 1.0, 1.0), emission_strength=4.5),
         'taillight': make_mat('TailLightLED', (0.55, 0.02, 0.02, 1.0), metallic=0.0, roughness=0.18,
-                              emission=(1.0, 0.05, 0.03, 1.0), emission_strength=5.0),
+                              emission=(1.0, 0.05, 0.03, 1.0), emission_strength=4.0),
         'floor': make_mat('StudioFloor', (0.030, 0.033, 0.040, 1.0), metallic=0.0, roughness=0.28),
     }
 

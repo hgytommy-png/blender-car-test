@@ -3,7 +3,9 @@ name: Blender Car Build
 on:
   push:
     paths:
-      - 'tools/blender-car/**'
+      - 'tools/blender-car/build_car.py'
+      - 'tools/blender-car/viewer.html'
+      - 'tools/blender-car/README.md'
       - '.github/workflows/blender-car.yml'
   workflow_dispatch:
 
@@ -80,3 +82,38 @@ jobs:
           git commit -m "Update car outputs (Blender 4.5.18, headless)"
           git pull --rebase origin "${GITHUB_REF_NAME}" || true
           git push
+
+
+  pages:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: blender-car-output
+          path: tools/blender-car/out
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: tools/blender-car
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
