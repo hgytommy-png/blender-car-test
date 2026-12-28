@@ -517,13 +517,13 @@ def build_car(mats, collection, root):
     except Exception:
         pass
 
-    # 輪拱內壁（圓柱壁與內側壁）改深色材質、切邊設銳利角度
+    # 輪拱內側壁（x 0.45–0.88）改深色材質，避免外表面大塊面片被染黑；切邊設銳利角度
     me = body.data
     for p in me.polygons:
         c = p.center
-        if 0.45 < abs(c.x) < 1.32:
+        if 0.45 < abs(c.x) < 0.88:
             for yc in (AXLE_F, AXLE_R):
-                if math.hypot(c.y - yc, c.z - WHEEL_R) < ARCH_R + 0.03:
+                if math.hypot(c.y - yc, c.z - WHEEL_R) < ARCH_R + 0.01:
                     p.material_index = 1
                     break
     for p in me.polygons:
@@ -581,7 +581,7 @@ def build_car(mats, collection, root):
         bz_v, bz_f = surface_band_data(sgn, 1.920, 2.105, 0.570, 0.642, 0.0035, -0.004, 10)
         new_obj('headlight_bezel_' + ('R' if sgn > 0 else 'L'), bz_v, bz_f, mats['dark'],
                 smooth=False, parent=root, collection=collection, recalc=True)
-        lt_v, lt_f = surface_band_data(sgn, 1.955, 2.075, 0.598, 0.612, 0.0075, -0.001, 9)
+        lt_v, lt_f = surface_band_data(sgn, 1.965, 2.060, 0.600, 0.610, 0.0075, -0.001, 8)
         new_obj('headlight_' + ('R' if sgn > 0 else 'L'), lt_v, lt_f, mats['headlight'],
                 smooth=False, parent=root, collection=collection, recalc=True)
         sg_v, sg_f = surface_band_data(sgn, 1.885, 1.945, 0.592, 0.612, 0.0065, -0.001, 3)

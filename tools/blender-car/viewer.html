@@ -78,7 +78,7 @@
   scene.imageProcessingConfiguration.exposure = 1.05;
   scene.imageProcessingConfiguration.contrast = 1.05;
 
-  var HOME = { alpha: -Math.PI / 2 - 0.72, beta: 1.16, radius: 8.6, target: new BABYLON.Vector3(0, 0.55, 0) };
+  var HOME = { alpha: -Math.PI / 2 - 0.62, beta: 1.25, radius: 9.2, target: new BABYLON.Vector3(0, 0.55, 0) };
   var camera = new BABYLON.ArcRotateCamera('cam', HOME.alpha, HOME.beta, HOME.radius, HOME.target.clone(), scene);
   camera.attachControl(canvas, true);
   camera.lowerRadiusLimit = 4.4;
@@ -184,7 +184,7 @@
 
   var carRoot = null;
   var baseRadius = HOME.radius;
-  BABYLON.SceneLoader.ImportMesh('', './out/', 'car.glb', scene, function (meshes, _, _, _, root) {
+  BABYLON.SceneLoader.ImportMesh('', './out/', 'car.glb', scene, function (meshes, particleSystems, skeletons, animationGroups, root) {
     carRoot = meshes && meshes.length ? meshes[0] : root;
     var tri = 0;
     var matSet = {};
@@ -211,7 +211,9 @@
     if (bb) {
       var size = bb.max.subtract(bb.min);
       camera.setTarget(new BABYLON.Vector3((bb.max.x + bb.min.x) / 2, (bb.max.y + bb.min.y) / 2, (bb.max.z + bb.min.z) / 2));
-      camera.radius = Math.max(6.5, size.length() * 1.25);
+      camera.alpha = HOME.alpha;
+      camera.beta = HOME.beta;
+      camera.radius = Math.max(8.6, size.length() * 1.45);
       baseRadius = camera.radius;
     }
     statsEl.textContent = 'tris ' + Math.round(tri) + '\nmeshes ' + meshes.length + '\nmats ' + Object.keys(matSet).length;
